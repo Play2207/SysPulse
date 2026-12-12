@@ -1,0 +1,3535 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
+namespace SysPulseApp
+{
+    #region Win32 Native Interop
+    public static class NativeWin32
+    {
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("powrprof.dll")]
+        static extern uint PowerGetEffectiveOverlayScheme(out Guid EffectiveOverlayPolicyGuid);
+
+        public static string GetPowerModeName()
+        {
+            try
+            {
+                Guid g;
+                if (PowerGetEffectiveOverlayScheme(out g) == 0)
+                {
+                    string s = g.ToString("D").ToLowerInvariant();
+                    if (s == "961cc777-2547-4f9d-8174-7d86181b7a7a") return "Best Power Efficiency";
+                    if (s == "ded574b5-45a0-4f42-8737-46345c09c238") return "Best Performance";
+                    return "Balanced";
+                }
+            }
+            catch { }
+            return "Balanced";
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public class MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+            public MEMORYSTATUSEX() { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)); }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX lpBuffer);
+
+        static readonly Guid GUID_DEVCLASS_BATTERY = new Guid("72631e54-78a4-11d0-bcf7-00aa00b7b32a");
+        const uint DIGCF_PRESENT = 0x02;
+        const uint DIGCF_DEVICEINTERFACE = 0x10;
+        const uint GENERIC_READ = 0x80000000;
+        const uint FILE_SHARE_READ = 1;
+        const uint FILE_SHARE_WRITE = 2;
+        const uint OPEN_EXISTING = 3;
+        const uint IOCTL_BATTERY_QUERY_TAG = 0x294040;
+        const uint IOCTL_BATTERY_QUERY_STATUS = 0x29404C;
+        const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVICE_INTERFACE_DATA
+        {
+            public uint cbSize;
+            public Guid InterfaceClassGuid;
+            public uint Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BATTERY_WAIT_STATUS
+        {
+            public uint BatteryTag;
+            public uint Timeout;
+            public uint PowerState;
+            public uint LowCapacity;
+            public uint HighCapacity;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BATTERY_STATUS
+        {
+            public uint PowerState;
+            public uint Capacity;
+            public uint Voltage;
+            public int Rate;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct STORAGE_PROTOCOL_SPECIFIC_DATA
+        {
+            public uint ProtocolType;
+            public uint DataType;
+            public uint ProtocolDataRequestValue;
+            public uint ProtocolDataRequestSubValue;
+            public uint ProtocolDataOffset;
+            public uint ProtocolDataLength;
+            public uint FixedProtocolReturnData;
+            public uint ProtocolDataRequestSubValue2;
+            public uint ProtocolDataRequestSubValue3;
+            public uint ProtocolDataRequestSubValue4;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct STORAGE_QUERY_BUFFER
+        {
+            public uint PropertyId;
+            public uint QueryType;
+            public STORAGE_PROTOCOL_SPECIFIC_DATA ProtocolSpecific;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 512)]
+            public byte[] Data;
+        }
+
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr SetupDiGetClassDevs(ref Guid ClassGuid, IntPtr Enumerator, IntPtr hwndParent, uint Flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInterfaces(IntPtr DeviceInfoSet, IntPtr DeviceInfoData, ref Guid InterfaceClassGuid, uint MemberIndex, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData);
+
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr DeviceInfoSet, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData, IntPtr DetailData, uint DetailDataSize, out uint RequiredSize, IntPtr DeviceInfoData);
+
+        [DllImport("setupapi.dll")]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, ref uint lpInBuffer, uint nInBufferSize, out uint lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, ref BATTERY_WAIT_STATUS lpInBuffer, uint nInBufferSize, out BATTERY_STATUS lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, IntPtr lpInBuffer, uint nInBufferSize, IntPtr lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr hObject);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION
+        {
+            public long IdleTime;
+            public long KernelTime;
+            public long UserTime;
+            public long DpcTime;
+            public long InterruptTime;
+            public uint InterruptCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESSOR_POWER_INFORMATION
+        {
+            public uint Number;
+            public uint MaxMhz;
+            public uint CurrentMhz;
+            public uint MhzLimit;
+            public uint MaxIdleState;
+            public uint CurrentIdleState;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PERFORMANCE_INFORMATION
+        {
+            public int cb;
+            public IntPtr CommitTotal;
+            public IntPtr CommitLimit;
+            public IntPtr CommitPeak;
+            public IntPtr PhysicalTotal;
+            public IntPtr PhysicalAvailable;
+            public IntPtr SystemCache;
+            public IntPtr KernelTotal;
+            public IntPtr KernelPaged;
+            public IntPtr KernelNonpaged;
+            public IntPtr PageSize;
+            public int HandleCount;
+            public int ProcessCount;
+            public int ThreadCount;
+        }
+
+        [DllImport("ntdll.dll")]
+        public static extern int NtQuerySystemInformation(int SystemInformationClass, IntPtr SystemInformation, int SystemInformationLength, out int ReturnLength);
+
+        [DllImport("powrprof.dll")]
+        public static extern uint CallNtPowerInformation(int InformationLevel, IntPtr InputBuffer, uint InputBufferLength, IntPtr OutputBuffer, uint OutputBufferLength);
+
+        [DllImport("psapi.dll", SetLastError = true)]
+        public static extern bool GetPerformanceInfo(out PERFORMANCE_INFORMATION pPerformanceInformation, int cb);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PDH_FMT_COUNTERVALUE_ITEM
+        {
+            public IntPtr szName;
+            public uint CStatus;
+            public double doubleValue;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PDH_FMT_COUNTERVALUE
+        {
+            public uint CStatus;
+            public double doubleValue;
+        }
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        public static extern int PdhOpenQuery(IntPtr szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        public static extern int PdhAddEnglishCounter(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+        [DllImport("pdh.dll")]
+        public static extern int PdhCollectQueryData(IntPtr hQuery);
+        [DllImport("pdh.dll")]
+        public static extern int PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, IntPtr lpdwType, out PDH_FMT_COUNTERVALUE pValue);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        public static extern int PdhGetFormattedCounterArray(IntPtr hCounter, uint dwFormat, ref uint lpdwBufferSize, ref uint lpdwItemCount, IntPtr ItemBuffer);
+        [DllImport("pdh.dll")]
+        public static extern int PdhCloseQuery(IntPtr hQuery);
+
+        public static bool TryReadBattery(out BATTERY_STATUS status)
+        {
+            status = new BATTERY_STATUS();
+            Guid g = GUID_DEVCLASS_BATTERY;
+            IntPtr hDevInfo = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (hDevInfo == new IntPtr(-1)) return false;
+            try
+            {
+                var did = new SP_DEVICE_INTERFACE_DATA();
+                did.cbSize = (uint)Marshal.SizeOf(did);
+                if (!SetupDiEnumDeviceInterfaces(hDevInfo, IntPtr.Zero, ref g, 0, ref did)) return false;
+
+                uint reqSize;
+                SetupDiGetDeviceInterfaceDetail(hDevInfo, ref did, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                if (reqSize == 0 || reqSize > 65536) return false;
+
+                IntPtr buf = Marshal.AllocHGlobal((int)reqSize);
+                try
+                {
+                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetail(hDevInfo, ref did, buf, reqSize, out reqSize, IntPtr.Zero)) return false;
+                    string path = Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4));
+
+                    IntPtr hBat = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                    if (hBat == new IntPtr(-1)) return false;
+                    try
+                    {
+                        uint wait = 0, tag = 0, ret = 0;
+                        if (!DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_TAG, ref wait, 4, out tag, 4, out ret, IntPtr.Zero) || tag == 0)
+                            return false;
+                        var bws = new BATTERY_WAIT_STATUS { BatteryTag = tag };
+                        return DeviceIoControl(hBat, IOCTL_BATTERY_QUERY_STATUS, ref bws, (uint)Marshal.SizeOf(bws), out status, (uint)Marshal.SizeOf(typeof(BATTERY_STATUS)), out ret, IntPtr.Zero);
+                    }
+                    finally { CloseHandle(hBat); }
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { SetupDiDestroyDeviceInfoList(hDevInfo); }
+        }
+
+        public class NvmeSmartRaw
+        {
+            public byte CriticalWarning;
+            public double TempC;
+            public int AvailableSparePct;
+            public int SpareThresholdPct;
+            public int PercentageUsed;
+            public double DataReadGB;
+            public double DataWrittenGB;
+            public ulong PowerCycles;
+            public ulong PowerOnHours;
+            public ulong UnsafeShutdowns;
+            public ulong MediaErrors;
+        }
+
+        public static bool TryReadNvmeSmart(string devicePath, out NvmeSmartRaw info)
+        {
+            info = null;
+            if (string.IsNullOrEmpty(devicePath)) return false;
+            IntPtr h = CreateFile(devicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return false;
+            try
+            {
+                int size = Marshal.SizeOf(typeof(STORAGE_QUERY_BUFFER));
+                IntPtr buf = Marshal.AllocHGlobal(size);
+                try
+                {
+                    foreach (uint propId in new uint[] { 49u, 50u })
+                    {
+                        for (int i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
+                        var q = new STORAGE_QUERY_BUFFER();
+                        q.PropertyId = propId;
+                        q.QueryType = 0;
+                        q.ProtocolSpecific.ProtocolType = 3; // NVMe
+                        q.ProtocolSpecific.DataType = 2;     // LogPage
+                        q.ProtocolSpecific.ProtocolDataRequestValue = 2; // SMART
+                        q.ProtocolSpecific.ProtocolDataRequestSubValue = 0;
+                        q.ProtocolSpecific.ProtocolDataOffset = (uint)Marshal.SizeOf(typeof(STORAGE_PROTOCOL_SPECIFIC_DATA));
+                        q.ProtocolSpecific.ProtocolDataLength = 512;
+                        q.Data = new byte[512];
+                        Marshal.StructureToPtr(q, buf, false);
+                        uint ret = 0;
+                        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, buf, (uint)size, buf, (uint)size, out ret, IntPtr.Zero) && ret >= 220)
+                        {
+                            var res = (STORAGE_QUERY_BUFFER)Marshal.PtrToStructure(buf, typeof(STORAGE_QUERY_BUFFER));
+                            if (res.Data == null || res.Data.Length < 176) continue;
+                            int tempK = res.Data[1] | (res.Data[2] << 8);
+                            if (tempK > 100 && tempK < 1000)
+                            {
+                                ulong readUnits = BitConverter.ToUInt64(res.Data, 32);
+                                ulong writeUnits = BitConverter.ToUInt64(res.Data, 48);
+                                info = new NvmeSmartRaw
+                                {
+                                    CriticalWarning = res.Data[0],
+                                    TempC = Math.Round(tempK - 273.15, 1),
+                                    AvailableSparePct = res.Data[3],
+                                    SpareThresholdPct = res.Data[4],
+                                    PercentageUsed = res.Data[5],
+                                    DataReadGB = Math.Round((readUnits * 512000.0) / 1e9, 1),
+                                    DataWrittenGB = Math.Round((writeUnits * 512000.0) / 1e9, 1),
+                                    PowerCycles = BitConverter.ToUInt64(res.Data, 112),
+                                    PowerOnHours = BitConverter.ToUInt64(res.Data, 128),
+                                    UnsafeShutdowns = BitConverter.ToUInt64(res.Data, 144),
+                                    MediaErrors = BitConverter.ToUInt64(res.Data, 160)
+                                };
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { CloseHandle(h); }
+        }
+
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanCloseHandle(IntPtr hClientHandle, IntPtr pReserved);
+        [DllImport("wlanapi.dll")]
+        static extern void WlanFreeMemory(IntPtr pMemory);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanEnumInterfaces(IntPtr hClientHandle, IntPtr pReserved, out IntPtr ppInterfaceList);
+        [DllImport("wlanapi.dll")]
+        static extern uint WlanQueryInterface(IntPtr hClientHandle, ref Guid pInterfaceGuid, int OpCode, IntPtr pReserved, out uint pdwDataSize, out IntPtr ppData, IntPtr pWlanOpcodeValueType);
+
+        public class WifiLiveInfo
+        {
+            public bool Connected;
+            public string Ssid = "Not Connected";
+            public string Band = "--";
+            public int Channel;
+            public string Radio = "--";
+            public int SignalPct;
+            public double RxMbps;
+            public double TxMbps;
+        }
+
+        static string _cachedProfileSsid = "";
+        static DateTime _cachedProfileTime = DateTime.MinValue;
+
+        public static WifiLiveInfo ReadWifi()
+        {
+            var info = new WifiLiveInfo();
+            try
+            {
+                IntPtr h; uint ver;
+                if (WlanOpenHandle(2, IntPtr.Zero, out ver, out h) != 0) return info;
+                try
+                {
+                    IntPtr list;
+                    if (WlanEnumInterfaces(h, IntPtr.Zero, out list) != 0 || list == IntPtr.Zero) return info;
+                    int count = Marshal.ReadInt32(list, 0);
+                    if (count <= 0 || count > 64) { WlanFreeMemory(list); return info; }
+                    byte[] gb = new byte[16];
+                    Marshal.Copy(new IntPtr(list.ToInt64() + 8), gb, 0, 16);
+                    Guid ifGuid = new Guid(gb);
+                    WlanFreeMemory(list);
+
+                    uint sz; IntPtr data;
+                    if (WlanQueryInterface(h, ref ifGuid, 7, IntPtr.Zero, out sz, out data, IntPtr.Zero) == 0 && data != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            if (sz >= 588)
+                            {
+                                int isState = Marshal.ReadInt32(data, 0);
+                                if (isState == 1)
+                                {
+                                    info.Connected = true;
+                                    int ssidLen = Marshal.ReadInt32(data, 520);
+                                    if (ssidLen > 0 && ssidLen <= 32 && (uint)(524 + ssidLen) <= sz)
+                                    {
+                                        byte[] sb = new byte[ssidLen];
+                                        Marshal.Copy(new IntPtr(data.ToInt64() + 524), sb, 0, ssidLen);
+                                        info.Ssid = Encoding.UTF8.GetString(sb);
+                                    }
+                                    uint phy = (uint)Marshal.ReadInt32(data, 568);
+                                    info.Radio = phy == 10 ? "Wi-Fi 7 (802.11be)" : (phy == 9 ? "Wi-Fi 6 (802.11ax)" : (phy == 8 ? "Wi-Fi 5 (802.11ac)" : (phy == 7 ? "802.11n" : "Wi-Fi")));
+                                    info.SignalPct = Math.Max(0, Math.Min(100, Marshal.ReadInt32(data, 576)));
+                                    info.RxMbps = Math.Round(Math.Max(0, Marshal.ReadInt32(data, 580)) / 1000.0, 1);
+                                    info.TxMbps = Math.Round(Math.Max(0, Marshal.ReadInt32(data, 584)) / 1000.0, 1);
+                                }
+                            }
+                        }
+                        finally { WlanFreeMemory(data); }
+                    }
+
+                    if (info.Connected && WlanQueryInterface(h, ref ifGuid, 8, IntPtr.Zero, out sz, out data, IntPtr.Zero) == 0 && data != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            if (sz >= 4)
+                            {
+                                info.Channel = Marshal.ReadInt32(data, 0);
+                                if (info.Channel >= 1 && info.Channel <= 14) info.Band = "2.4 GHz";
+                                else if (info.Channel >= 32 && info.Channel <= 177) info.Band = "5 GHz";
+                                else if (info.Channel > 0) info.Band = "6 GHz / Other";
+                            }
+                        }
+                        finally { WlanFreeMemory(data); }
+                    }
+                }
+                finally { WlanCloseHandle(h, IntPtr.Zero); }
+            }
+            catch { }
+
+            // Fallback for Windows 11 when Location Services is turned off (wlanapi blocks SSID/RSSI)
+            if (!info.Connected)
+            {
+                try
+                {
+                    var wifiNi = NetworkInterface.GetAllNetworkInterfaces()
+                        .FirstOrDefault(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211);
+                    if (wifiNi != null)
+                    {
+                        info.Connected = true;
+                        double linkMbps = wifiNi.Speed > 0 ? Math.Round(wifiNi.Speed / 1000000.0, 1) : 0;
+                        info.RxMbps = linkMbps;
+                        info.TxMbps = linkMbps;
+                        info.Radio = "802.11 Wi-Fi";
+                        info.Band = "Hidden (Location Off)";
+                        info.SignalPct = -1;
+                        info.Ssid = wifiNi.Name;
+
+                        if (string.IsNullOrEmpty(_cachedProfileSsid) || (DateTime.Now - _cachedProfileTime).TotalSeconds > 30)
+                        {
+                            try
+                            {
+                                using (var pq = new ManagementObjectSearcher(@"root\StandardCimv2", "SELECT Name, InterfaceAlias FROM MSFT_NetConnectionProfile"))
+                                using (var col = pq.Get())
+                                {
+                                    foreach (ManagementObject po in col)
+                                    {
+                                        using (po)
+                                        {
+                                            string alias = po["InterfaceAlias"] != null ? po["InterfaceAlias"].ToString() : "";
+                                            string profName = po["Name"] != null ? po["Name"].ToString() : "";
+                                            if (!string.IsNullOrEmpty(profName) && (string.Equals(alias, wifiNi.Name, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(alias)))
+                                            {
+                                                _cachedProfileSsid = profName;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                _cachedProfileTime = DateTime.Now;
+                            }
+                            catch { }
+                        }
+                        if (!string.IsNullOrEmpty(_cachedProfileSsid)) info.Ssid = _cachedProfileSsid;
+                    }
+                }
+                catch { }
+            }
+            return info;
+        }
+    }
+    #endregion
+
+    #region Data Models & Settings
+    [DataContract]
+    public class AppSettings
+    {
+        [DataMember] public int IntervalMs = 1500;
+        [DataMember] public bool AlwaysOnTop = false;
+        [DataMember] public bool MinimizeToTray = true;
+        [DataMember] public bool EnableAlerts = true;
+        [DataMember] public double AlertTempC = 78.0;
+        [DataMember] public double AlertSsdTempC = 65.0;
+        [DataMember] public double AlertMinChargeW = 15.0;
+        [DataMember] public bool EnablePing = true;
+        [DataMember] public string ActiveTab = "Overview";
+        [DataMember] public List<string> PinnedSensors = new List<string> { "cpu.load", "tz.max", "bat.watts", "ssd0.temp" };
+    }
+
+    [DataContract]
+    public class HealthHistoryEntry
+    {
+        [DataMember] public string Timestamp = "";
+        [DataMember] public double BatteryFullWh;
+        [DataMember] public double BatteryHealthPct;
+        [DataMember] public int BatteryCycles;
+        [DataMember] public int SsdHealthPct;
+        [DataMember] public double SsdWrittenGB;
+        [DataMember] public double SsdReadGB;
+        [DataMember] public ulong SsdPowerOnHours;
+    }
+
+    public class CoreSample
+    {
+        public string Id;
+        public int LoadPct;
+        public int FreqMHz;
+        public int FreqPct;
+    }
+
+    public class ThermalSample
+    {
+        public string Name;
+        public double TempC;
+    }
+
+    public class VolumeInfo
+    {
+        public string Drive;
+        public string Label;
+        public string FileSystem;
+        public double SizeGB;
+        public double FreeGB;
+        public double UsedGB;
+        public double UsedPct;
+    }
+
+    public class DiskDeviceInfo
+    {
+        public string DeviceId;
+        public string Model;
+        public double SizeGB;
+        public string InterfaceType;
+        public string HealthStatus = "Healthy";
+    }
+
+    public class DriveSmartSnapshot
+    {
+        public string DeviceId;
+        public string Model;
+        public double SizeGB;
+        public string InterfaceType;
+        public string HealthStatus = "Healthy";
+        public bool HasSmart;
+        public int HealthPct;
+        public double TempC;
+        public int AvailableSparePct;
+        public int SpareThresholdPct;
+        public int PercentageUsed;
+        public double DataReadGB;
+        public double DataWrittenGB;
+        public ulong PowerCycles;
+        public ulong PowerOnHours;
+        public ulong UnsafeShutdowns;
+        public ulong MediaErrors;
+        public byte CriticalWarning;
+    }
+
+    public class ProcessSample
+    {
+        public int Pid;
+        public string Name;
+        public double CpuPct;
+        public double RamMB;
+        public int GpuPct;
+    }
+
+    public class SystemSummary
+    {
+        public string Hostname = Environment.MachineName;
+        public string Manufacturer = "";
+        public string Model = "";
+        public string Family = "";
+        public string Board = "";
+        public string BiosVersion = "";
+        public string BiosDate = "";
+        public string OsName = "";
+        public string OsBuild = "";
+        public string OsArch = "";
+        public DateTime LastBoot = DateTime.Now;
+        public string CpuName = "";
+        public string CpuCaption = "";
+        public int CpuCores;
+        public int CpuThreads;
+        public int CpuMaxMHz;
+        public int L2CacheKB;
+        public double TotalRamGB;
+        public int RamSpeedMTs;
+        public string GpuName = "";
+        public string GpuDriver = "";
+        public string DisplayMode = "";
+        public string BatteryName = "System Battery";
+        public double BatteryDesignWh;
+        public double BatteryFullWh;
+        public double BatteryHealthPct;
+        public int BatteryCycles;
+        public List<string> Drives = new List<string>();
+        public List<DiskDeviceInfo> DiskDevices = new List<DiskDeviceInfo>();
+        public List<string> Networks = new List<string>();
+        public List<VolumeInfo> Volumes = new List<VolumeInfo>();
+    }
+
+    public class TelemetrySnapshot
+    {
+        public DateTime Timestamp;
+        public double PollMs;
+        public string Uptime = "";
+        public string PowerMode = "Balanced";
+
+        public int CpuLoadPct;
+        public int CpuFreqMHz;
+        public List<CoreSample> Cores = new List<CoreSample>();
+
+        public int GpuLoadPct;
+        public int Gpu3DPct;
+        public int GpuComputePct;
+        public int GpuVideoPct;
+        public int GpuCopyPct;
+        public int GpuSharedMB;
+
+        public double MemTotalGB;
+        public double MemUsedGB;
+        public double MemFreeGB;
+        public double MemUsedPct;
+        public double MemCommitGB;
+        public double MemCachedGB;
+
+        public double TempMaxC;
+        public double TempAvgC;
+        public List<ThermalSample> Thermals = new List<ThermalSample>();
+
+        public string BatState = "IDLE";
+        public bool PowerOnline;
+        public int BatPct;
+        public double BatWatts;
+        public double BatVolts;
+        public double BatAmps;
+        public double BatRemWh;
+        public double BatFullWh;
+        public double? BatEtaHours;
+
+        public double DiskReadMBs;
+        public double DiskWriteMBs;
+        public int DiskBusyPct;
+        public List<DriveSmartSnapshot> DrivesSmart = new List<DriveSmartSnapshot>();
+
+        public double NetDownMbps;
+        public double NetUpMbps;
+        public NativeWin32.WifiLiveInfo Wifi = new NativeWin32.WifiLiveInfo();
+        public string LocalIp = "--";
+        public string GatewayIp = "--";
+        public long? PingMs;
+
+        public List<ProcessSample> Processes = new List<ProcessSample>();
+    }
+
+    public class SensorStat
+    {
+        public string Key;
+        public string Group;
+        public string Name;
+        public string Unit;
+        public string ColorHex;
+        public double Current;
+        public double Min;
+        public double Max;
+        public double Sum;
+        public int Count;
+        public List<double> Samples = new List<double>();
+        public double Average { get { return Count > 0 ? Sum / Count : 0; } }
+    }
+    #endregion
+
+    #region Telemetry Collector
+    public class TelemetryCollector : IDisposable
+    {
+        public SystemSummary Summary { get; private set; }
+
+        IntPtr _pdhQuery = IntPtr.Zero;
+        IntPtr _cTz = IntPtr.Zero, _cGpuEng = IntPtr.Zero, _cGpuMem = IntPtr.Zero;
+        IntPtr _cDiskR = IntPtr.Zero, _cDiskW = IntPtr.Zero, _cDiskBusy = IntPtr.Zero, _cProcWsPriv = IntPtr.Zero;
+        bool _pdhPrimed = false;
+        IntPtr _pdhBuf = IntPtr.Zero;
+        int _pdhBufSize = 0;
+
+        long[] _prevIdle, _prevKernel, _prevUser;
+        long _prevNetRx = -1, _prevNetTx = -1;
+        DateTime _prevNetTime = DateTime.MinValue;
+        readonly Dictionary<int, TimeSpan> _prevProcCpu = new Dictionary<int, TimeSpan>();
+        DateTime _prevProcTime = DateTime.MinValue;
+
+        void EnsurePdh()
+        {
+            if (_pdhQuery != IntPtr.Zero) return;
+            try
+            {
+                if (NativeWin32.PdhOpenQuery(IntPtr.Zero, IntPtr.Zero, out _pdhQuery) == 0)
+                {
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\Thermal Zone Information(*)\High Precision Temperature", IntPtr.Zero, out _cTz);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _cGpuEng);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\GPU Adapter Memory(*)\Shared Usage", IntPtr.Zero, out _cGpuMem);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\PhysicalDisk(_Total)\Disk Read Bytes/sec", IntPtr.Zero, out _cDiskR);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\PhysicalDisk(_Total)\Disk Write Bytes/sec", IntPtr.Zero, out _cDiskW);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\PhysicalDisk(_Total)\% Disk Time", IntPtr.Zero, out _cDiskBusy);
+                    NativeWin32.PdhAddEnglishCounter(_pdhQuery, @"\Process V2(*)\Working Set - Private", IntPtr.Zero, out _cProcWsPriv);
+                    NativeWin32.PdhCollectQueryData(_pdhQuery);
+                    _pdhPrimed = true;
+                }
+            }
+            catch { }
+        }
+
+        IntPtr GetPdhBuffer(int bytesNeeded)
+        {
+            const int MaxPdhBytes = 16 * 1024 * 1024;
+            if (bytesNeeded <= 0 || bytesNeeded > MaxPdhBytes) return IntPtr.Zero;
+            if (bytesNeeded > _pdhBufSize)
+            {
+                if (_pdhBuf != IntPtr.Zero) Marshal.FreeHGlobal(_pdhBuf);
+                _pdhBufSize = Math.Min(MaxPdhBytes, Math.Max(bytesNeeded + 4096, 32768));
+                _pdhBuf = Marshal.AllocHGlobal(_pdhBufSize);
+            }
+            return _pdhBuf;
+        }
+
+        public void Dispose()
+        {
+            if (_pdhQuery != IntPtr.Zero) { NativeWin32.PdhCloseQuery(_pdhQuery); _pdhQuery = IntPtr.Zero; }
+            if (_pdhBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_pdhBuf); _pdhBuf = IntPtr.Zero; _pdhBufSize = 0; }
+        }
+
+        public SystemSummary LoadSummary()
+        {
+            var s = new SystemSummary();
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Manufacturer, Model, SystemFamily, TotalPhysicalMemory FROM Win32_ComputerSystem"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.Manufacturer = SafeStr(o["Manufacturer"]);
+                        s.Model = SafeStr(o["Model"]);
+                        s.Family = SafeStr(o["SystemFamily"]);
+                        s.TotalRamGB = Math.Round(SafeDbl(o["TotalPhysicalMemory"]) / (1024.0 * 1024.0 * 1024.0), 2);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.Board = (SafeStr(o["Manufacturer"]) + " " + SafeStr(o["Product"])).Trim();
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.BiosVersion = SafeStr(o["SMBIOSBIOSVersion"]);
+                        string rd = SafeStr(o["ReleaseDate"]);
+                        if (rd.Length >= 8) { try { s.BiosDate = ManagementDateTimeConverter.ToDateTime(rd).ToString("yyyy-MM-dd"); } catch { } }
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Caption, BuildNumber, OSArchitecture, LastBootUpTime FROM Win32_OperatingSystem"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.OsName = SafeStr(o["Caption"]);
+                        s.OsBuild = SafeStr(o["BuildNumber"]);
+                        s.OsArch = SafeStr(o["OSArchitecture"]);
+                        string lb = SafeStr(o["LastBootUpTime"]);
+                        if (lb.Length >= 8) { try { s.LastBoot = ManagementDateTimeConverter.ToDateTime(lb); } catch { } }
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Name, Caption, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, L2CacheSize FROM Win32_Processor"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.CpuName = SafeStr(o["Name"]).Trim();
+                        s.CpuCaption = SafeStr(o["Caption"]);
+                        s.CpuCores = SafeInt(o["NumberOfCores"]);
+                        s.CpuThreads = SafeInt(o["NumberOfLogicalProcessors"]);
+                        s.CpuMaxMHz = SafeInt(o["MaxClockSpeed"]);
+                        s.L2CacheKB = SafeInt(o["L2CacheSize"]);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT ConfiguredClockSpeed, Speed FROM Win32_PhysicalMemory"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        int spd = SafeInt(o["ConfiguredClockSpeed"]);
+                        if (spd <= 0) spd = SafeInt(o["Speed"]);
+                        if (spd > 0) { s.RamSpeedMTs = spd; break; }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate FROM Win32_VideoController"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.GpuName = SafeStr(o["Name"]);
+                        s.GpuDriver = SafeStr(o["DriverVersion"]);
+                        int w = SafeInt(o["CurrentHorizontalResolution"]);
+                        int h = SafeInt(o["CurrentVerticalResolution"]);
+                        int hz = SafeInt(o["CurrentRefreshRate"]);
+                        if (w > 0 && h > 0) s.DisplayMode = string.Format("{0}x{1} @ {2} Hz", w, h, hz);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                var healthByModel = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    using (var pq = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT FriendlyName, HealthStatus FROM MSFT_PhysicalDisk"))
+                    {
+                        foreach (ManagementObject po in pq.Get())
+                        {
+                            string fn = SafeStr(po["FriendlyName"]).Trim();
+                            int hs = SafeInt(po["HealthStatus"]);
+                            string hsStr = hs == 0 ? "Healthy" : (hs == 1 ? "Warning" : (hs == 2 ? "Unhealthy" : "Healthy"));
+                            if (!string.IsNullOrEmpty(fn)) healthByModel[fn] = hsStr;
+                        }
+                    }
+                }
+                catch { }
+
+                using (var q = new ManagementObjectSearcher("SELECT DeviceID, Model, Size, InterfaceType FROM Win32_DiskDrive"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        string devId = SafeStr(o["DeviceID"]);
+                        string model = SafeStr(o["Model"]).Trim();
+                        string iface = SafeStr(o["InterfaceType"]);
+                        double gb = Math.Round(SafeDbl(o["Size"]) / (1024.0 * 1024.0 * 1024.0), 1);
+                        string health = healthByModel.ContainsKey(model) ? healthByModel[model] : "Healthy";
+                        s.Drives.Add(string.Format("{0} ({1:0.0} GB {2})", model, gb, iface));
+                        s.DiskDevices.Add(new DiskDeviceInfo { DeviceId = devId, Model = model, SizeGB = gb, InterfaceType = iface, HealthStatus = health });
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        double sizeGB = Math.Round(SafeDbl(o["Size"]) / (1024.0 * 1024.0 * 1024.0), 1);
+                        double freeGB = Math.Round(SafeDbl(o["FreeSpace"]) / (1024.0 * 1024.0 * 1024.0), 1);
+                        double usedGB = Math.Round(sizeGB - freeGB, 1);
+                        s.Volumes.Add(new VolumeInfo
+                        {
+                            Drive = SafeStr(o["DeviceID"]),
+                            Label = SafeStr(o["VolumeName"]),
+                            FileSystem = SafeStr(o["FileSystem"]),
+                            SizeGB = sizeGB,
+                            FreeGB = freeGB,
+                            UsedGB = usedGB,
+                            UsedPct = sizeGB > 0 ? Math.Round((usedGB / sizeGB) * 100.0, 1) : 0
+                        });
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher("SELECT Name, Speed FROM Win32_NetworkAdapter WHERE PhysicalAdapter=True AND NetEnabled=True"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        double mbps = Math.Round(SafeDbl(o["Speed"]) / 1000000.0, 0);
+                        s.Networks.Add(string.Format("{0} ({1:0} Mbps)", SafeStr(o["Name"]), mbps));
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher(@"root\wmi", "SELECT DeviceName, ManufactureName, DesignedCapacity FROM BatteryStaticData"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        string bn = (SafeStr(o["ManufactureName"]) + " " + SafeStr(o["DeviceName"])).Trim();
+                        if (!string.IsNullOrEmpty(bn)) s.BatteryName = bn;
+                        double cap = SafeDbl(o["DesignedCapacity"]);
+                        if (cap > 0 && cap < 500000) s.BatteryDesignWh = Math.Round(cap / 1000.0, 2);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher(@"root\wmi", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        double cap = SafeDbl(o["FullChargedCapacity"]);
+                        if (cap > 0 && cap < 500000) s.BatteryFullWh = Math.Round(cap / 1000.0, 2);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            if (s.BatteryDesignWh > 0 && s.BatteryFullWh > 0)
+                s.BatteryHealthPct = Math.Round((s.BatteryFullWh / s.BatteryDesignWh) * 100.0, 1);
+
+            try
+            {
+                using (var q = new ManagementObjectSearcher(@"root\wmi", "SELECT CycleCount FROM BatteryCycleCount"))
+                {
+                    foreach (ManagementObject o in q.Get())
+                    {
+                        s.BatteryCycles = SafeInt(o["CycleCount"]);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            Summary = s;
+            EnsurePdh();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            return s;
+        }
+
+        public TelemetrySnapshot Poll(bool includePing, bool includeProcesses)
+        {
+            var sw = Stopwatch.StartNew();
+            EnsurePdh();
+            var t = new TelemetrySnapshot { Timestamp = DateTime.Now, PowerMode = NativeWin32.GetPowerModeName() };
+
+            if (Summary != null)
+            {
+                TimeSpan up = DateTime.Now - Summary.LastBoot;
+                t.Uptime = string.Format("{0}d {1:D2}h {2:D2}m", (int)up.TotalDays, up.Hours, up.Minutes);
+                t.BatFullWh = Summary.BatteryFullWh;
+            }
+
+            // 1. Battery via direct IOCTL (0 WMI)
+            NativeWin32.BATTERY_STATUS bs;
+            if (NativeWin32.TryReadBattery(out bs))
+            {
+                uint st = bs.PowerState;
+                t.PowerOnline = (st & 0x1) != 0;
+                bool isDischarging = (st & 0x2) != 0;
+                bool isCharging = (st & 0x4) != 0;
+                bool validRate = bs.Rate != int.MinValue && Math.Abs(bs.Rate) < 500000;
+                if (bs.Voltage > 0 && bs.Voltage < 100000) t.BatVolts = Math.Round(bs.Voltage / 1000.0, 3);
+                if (bs.Capacity < 500000) t.BatRemWh = Math.Round(bs.Capacity / 1000.0, 2);
+
+                if (isCharging)
+                {
+                    t.BatState = "CHARGING";
+                    double mw = (validRate && bs.Rate > 0) ? bs.Rate : 0;
+                    t.BatWatts = Math.Round(mw / 1000.0, 2);
+                    if (t.BatWatts > 0 && t.BatFullWh > t.BatRemWh) t.BatEtaHours = (t.BatFullWh - t.BatRemWh) / t.BatWatts;
+                }
+                else if (isDischarging)
+                {
+                    t.BatState = "DISCHARGING";
+                    double mw = validRate ? Math.Abs(bs.Rate) : 0;
+                    t.BatWatts = Math.Round(mw / 1000.0, 2);
+                    if (t.BatWatts > 0 && t.BatRemWh > 0) t.BatEtaHours = t.BatRemWh / t.BatWatts;
+                }
+                else if (t.PowerOnline)
+                {
+                    t.BatState = "PLUGGED IN";
+                }
+                if (t.BatVolts > 0) t.BatAmps = Math.Round(t.BatWatts / t.BatVolts, 2);
+            }
+
+            var pwrStatus = System.Windows.Forms.SystemInformation.PowerStatus;
+            t.BatPct = (int)Math.Round(pwrStatus.BatteryLifePercent * 100.0);
+            if (t.BatPct <= 0 && t.BatFullWh > 0) t.BatPct = Math.Min(100, (int)Math.Round((t.BatRemWh / t.BatFullWh) * 100.0));
+
+            // 2. Memory via GlobalMemoryStatusEx + GetPerformanceInfo (0 WMI)
+            var memEx = new NativeWin32.MEMORYSTATUSEX();
+            if (NativeWin32.GlobalMemoryStatusEx(memEx))
+            {
+                t.MemTotalGB = Math.Round(memEx.ullTotalPhys / (1024.0 * 1024.0 * 1024.0), 2);
+                t.MemFreeGB = Math.Round(memEx.ullAvailPhys / (1024.0 * 1024.0 * 1024.0), 2);
+                t.MemUsedGB = Math.Round(t.MemTotalGB - t.MemFreeGB, 2);
+                t.MemUsedPct = t.MemTotalGB > 0 ? Math.Round((t.MemUsedGB / t.MemTotalGB) * 100.0, 1) : 0;
+            }
+            NativeWin32.PERFORMANCE_INFORMATION pi = new NativeWin32.PERFORMANCE_INFORMATION();
+            pi.cb = Marshal.SizeOf(pi);
+            if (NativeWin32.GetPerformanceInfo(out pi, pi.cb))
+            {
+                double page = pi.PageSize.ToInt64();
+                t.MemCommitGB = Math.Round((pi.CommitTotal.ToInt64() * page) / (1024.0 * 1024.0 * 1024.0), 2);
+                t.MemCachedGB = Math.Round((pi.SystemCache.ToInt64() * page) / (1024.0 * 1024.0 * 1024.0), 2);
+            }
+
+            // 3. CPU per-core load & clock via NtQuerySystemInformation + CallNtPowerInformation (0 WMI)
+            try
+            {
+                int n = Math.Max(1, Environment.ProcessorCount);
+                int szCpu = Marshal.SizeOf(typeof(NativeWin32.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+                int szPwr = Marshal.SizeOf(typeof(NativeWin32.PROCESSOR_POWER_INFORMATION));
+                IntPtr pCpu = Marshal.AllocHGlobal(szCpu * n);
+                IntPtr pPwr = Marshal.AllocHGlobal(szPwr * n);
+                try
+                {
+                    if (_prevIdle == null)
+                    {
+                        int ret0;
+                        if (NativeWin32.NtQuerySystemInformation(8, pCpu, szCpu * n, out ret0) == 0)
+                        {
+                            _prevIdle = new long[n]; _prevKernel = new long[n]; _prevUser = new long[n];
+                            for (int i = 0; i < n; i++)
+                            {
+                                var sp = (NativeWin32.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)Marshal.PtrToStructure(new IntPtr(pCpu.ToInt64() + i * szCpu), typeof(NativeWin32.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+                                _prevIdle[i] = sp.IdleTime; _prevKernel[i] = sp.KernelTime; _prevUser[i] = sp.UserTime;
+                            }
+                            System.Threading.Thread.Sleep(120);
+                        }
+                    }
+
+                    int ret1;
+                    bool gotCpu = NativeWin32.NtQuerySystemInformation(8, pCpu, szCpu * n, out ret1) == 0;
+                    bool gotPwr = NativeWin32.CallNtPowerInformation(11, IntPtr.Zero, 0, pPwr, (uint)(szPwr * n)) == 0;
+
+                    long sumTotal = 0, sumIdle = 0;
+                    int sumFreq = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int loadPct = 0, curMhz = 0, maxMhz = 1;
+                        if (gotCpu && _prevIdle != null)
+                        {
+                            var sp = (NativeWin32.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)Marshal.PtrToStructure(new IntPtr(pCpu.ToInt64() + i * szCpu), typeof(NativeWin32.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+                            long dIdle = sp.IdleTime - _prevIdle[i];
+                            long dTot = (sp.KernelTime - _prevKernel[i]) + (sp.UserTime - _prevUser[i]);
+                            _prevIdle[i] = sp.IdleTime; _prevKernel[i] = sp.KernelTime; _prevUser[i] = sp.UserTime;
+                            if (dTot > 0)
+                            {
+                                loadPct = Math.Max(0, Math.Min(100, (int)Math.Round(((dTot - dIdle) * 100.0) / dTot)));
+                                sumTotal += dTot; sumIdle += dIdle;
+                            }
+                        }
+                        if (gotPwr)
+                        {
+                            var pw = (NativeWin32.PROCESSOR_POWER_INFORMATION)Marshal.PtrToStructure(new IntPtr(pPwr.ToInt64() + i * szPwr), typeof(NativeWin32.PROCESSOR_POWER_INFORMATION));
+                            curMhz = (int)pw.CurrentMhz;
+                            maxMhz = Math.Max(1, (int)pw.MaxMhz);
+                            sumFreq += curMhz;
+                        }
+                        t.Cores.Add(new CoreSample
+                        {
+                            Id = "0," + i,
+                            LoadPct = loadPct,
+                            FreqMHz = curMhz,
+                            FreqPct = (int)Math.Round((curMhz * 100.0) / maxMhz)
+                        });
+                    }
+                    t.CpuLoadPct = sumTotal > 0 ? Math.Max(0, Math.Min(100, (int)Math.Round(((sumTotal - sumIdle) * 100.0) / sumTotal))) : 0;
+                    t.CpuFreqMHz = n > 0 ? sumFreq / n : 0;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(pCpu);
+                    Marshal.FreeHGlobal(pPwr);
+                }
+            }
+            catch { }
+
+            // 4 & 5 & 6a. Thermals, GPU, Disk Throughput via persistent PDH (0 WMI)
+            var gpuByPid = new Dictionary<int, int>();
+            if (_pdhQuery != IntPtr.Zero)
+            {
+                try
+                {
+                    if (!_pdhPrimed) { NativeWin32.PdhCollectQueryData(_pdhQuery); System.Threading.Thread.Sleep(100); _pdhPrimed = true; }
+                    NativeWin32.PdhCollectQueryData(_pdhQuery);
+                    int itemSz = Marshal.SizeOf(typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+
+                    // Thermals
+                    uint szTz = 0, cntTz = 0;
+                    NativeWin32.PdhGetFormattedCounterArray(_cTz, 0x200, ref szTz, ref cntTz, IntPtr.Zero);
+                    if (szTz > 0 && cntTz > 0)
+                    {
+                        IntPtr buf = GetPdhBuffer((int)szTz);
+                        if (NativeWin32.PdhGetFormattedCounterArray(_cTz, 0x200, ref szTz, ref cntTz, buf) == 0)
+                        {
+                            for (int i = 0; i < cntTz; i++)
+                            {
+                                var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                if (item.CStatus == 0 && item.doubleValue > 2000)
+                                {
+                                    string nm = Marshal.PtrToStringUni(item.szName) ?? "";
+                                    nm = nm.Replace("\\_SB.", "");
+                                    t.Thermals.Add(new ThermalSample { Name = nm, TempC = Math.Round((item.doubleValue / 10.0) - 273.15, 1) });
+                                }
+                            }
+                        }
+                        t.Thermals = t.Thermals.OrderBy(z => z.Name, StringComparer.Ordinal).ToList();
+                        if (t.Thermals.Count > 0)
+                        {
+                            t.TempMaxC = t.Thermals.Max(z => z.TempC);
+                            t.TempAvgC = Math.Round(t.Thermals.Average(z => z.TempC), 1);
+                        }
+                    }
+
+                    // GPU Engines
+                    uint szGpu = 0, cntGpu = 0;
+                    NativeWin32.PdhGetFormattedCounterArray(_cGpuEng, 0x200, ref szGpu, ref cntGpu, IntPtr.Zero);
+                    if (szGpu > 0 && cntGpu > 0)
+                    {
+                        IntPtr buf = GetPdhBuffer((int)szGpu);
+                        if (NativeWin32.PdhGetFormattedCounterArray(_cGpuEng, 0x200, ref szGpu, ref cntGpu, buf) == 0)
+                        {
+                            for (int i = 0; i < cntGpu; i++)
+                            {
+                                var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                if (item.CStatus != 0 || item.doubleValue <= 0.4) continue;
+                                int u = (int)Math.Round(item.doubleValue);
+                                string n = Marshal.PtrToStringUni(item.szName) ?? "";
+                                if (n.IndexOf("engtype_3D", StringComparison.OrdinalIgnoreCase) >= 0) t.Gpu3DPct += u;
+                                else if (n.IndexOf("engtype_Compute", StringComparison.OrdinalIgnoreCase) >= 0) t.GpuComputePct += u;
+                                else if (n.IndexOf("engtype_Video", StringComparison.OrdinalIgnoreCase) >= 0) t.GpuVideoPct += u;
+                                else if (n.IndexOf("engtype_Copy", StringComparison.OrdinalIgnoreCase) >= 0) t.GpuCopyPct += u;
+
+                                int pIdx = n.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
+                                if (pIdx >= 0)
+                                {
+                                    int end = n.IndexOf('_', pIdx + 4);
+                                    int pid;
+                                    if (end > pIdx + 4 && int.TryParse(n.Substring(pIdx + 4, end - (pIdx + 4)), out pid))
+                                    {
+                                        int prev;
+                                        gpuByPid.TryGetValue(pid, out prev);
+                                        gpuByPid[pid] = Math.Min(100, prev + u);
+                                    }
+                                }
+                            }
+                        }
+                        t.Gpu3DPct = Math.Min(100, t.Gpu3DPct);
+                        t.GpuComputePct = Math.Min(100, t.GpuComputePct);
+                        t.GpuVideoPct = Math.Min(100, t.GpuVideoPct);
+                        t.GpuCopyPct = Math.Min(100, t.GpuCopyPct);
+                        t.GpuLoadPct = Math.Max(Math.Max(t.Gpu3DPct, t.GpuComputePct), Math.Max(t.GpuVideoPct, t.GpuCopyPct));
+                    }
+
+                    // GPU Shared Memory
+                    uint szGm = 0, cntGm = 0;
+                    NativeWin32.PdhGetFormattedCounterArray(_cGpuMem, 0x200, ref szGm, ref cntGm, IntPtr.Zero);
+                    if (szGm > 0 && cntGm > 0)
+                    {
+                        IntPtr buf = GetPdhBuffer((int)szGm);
+                        if (NativeWin32.PdhGetFormattedCounterArray(_cGpuMem, 0x200, ref szGm, ref cntGm, buf) == 0)
+                        {
+                            double maxShared = 0;
+                            for (int i = 0; i < cntGm; i++)
+                            {
+                                var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                if (item.CStatus == 0 && item.doubleValue > maxShared) maxShared = item.doubleValue;
+                            }
+                            t.GpuSharedMB = (int)Math.Round(maxShared / (1024.0 * 1024.0));
+                        }
+                    }
+
+                    // Disk Read/Write/Busy
+                    NativeWin32.PDH_FMT_COUNTERVALUE vDisk;
+                    if (NativeWin32.PdhGetFormattedCounterValue(_cDiskR, 0x200, IntPtr.Zero, out vDisk) == 0 && vDisk.CStatus == 0)
+                        t.DiskReadMBs = Math.Round(vDisk.doubleValue / (1024.0 * 1024.0), 2);
+                    if (NativeWin32.PdhGetFormattedCounterValue(_cDiskW, 0x200, IntPtr.Zero, out vDisk) == 0 && vDisk.CStatus == 0)
+                        t.DiskWriteMBs = Math.Round(vDisk.doubleValue / (1024.0 * 1024.0), 2);
+                    if (NativeWin32.PdhGetFormattedCounterValue(_cDiskBusy, 0x200, IntPtr.Zero, out vDisk) == 0 && vDisk.CStatus == 0)
+                        t.DiskBusyPct = Math.Min(100, (int)Math.Round(vDisk.doubleValue));
+                }
+                catch { }
+            }
+
+            if (Summary != null)
+            {
+                foreach (var d in Summary.DiskDevices)
+                {
+                    var ds = new DriveSmartSnapshot
+                    {
+                        DeviceId = d.DeviceId, Model = d.Model, SizeGB = d.SizeGB,
+                        InterfaceType = d.InterfaceType, HealthStatus = d.HealthStatus
+                    };
+                    NativeWin32.NvmeSmartRaw raw;
+                    if (NativeWin32.TryReadNvmeSmart(d.DeviceId, out raw))
+                    {
+                        ds.HasSmart = true;
+                        ds.CriticalWarning = raw.CriticalWarning;
+                        ds.TempC = raw.TempC;
+                        ds.AvailableSparePct = raw.AvailableSparePct;
+                        ds.SpareThresholdPct = raw.SpareThresholdPct;
+                        ds.PercentageUsed = raw.PercentageUsed;
+                        ds.HealthPct = Math.Max(0, 100 - raw.PercentageUsed);
+                        ds.DataReadGB = raw.DataReadGB;
+                        ds.DataWrittenGB = raw.DataWrittenGB;
+                        ds.PowerCycles = raw.PowerCycles;
+                        ds.PowerOnHours = raw.PowerOnHours;
+                        ds.UnsafeShutdowns = raw.UnsafeShutdowns;
+                        ds.MediaErrors = raw.MediaErrors;
+                        if (raw.CriticalWarning != 0) ds.HealthStatus = "Warning";
+                    }
+                    t.DrivesSmart.Add(ds);
+                }
+            }
+
+            // 7. Network throughput + Wi-Fi + Ping (0 WMI)
+            t.Wifi = NativeWin32.ReadWifi();
+            try
+            {
+                var upIfaces = NetworkInterface.GetAllNetworkInterfaces()
+                    .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                    .ToList();
+
+                long totalRx = 0, totalTx = 0;
+                foreach (var ni in upIfaces)
+                {
+                    try
+                    {
+                        var st = ni.GetIPv4Statistics();
+                        totalRx += st.BytesReceived;
+                        totalTx += st.BytesSent;
+                    }
+                    catch { }
+                }
+                DateTime netNow = DateTime.Now;
+                if (_prevNetRx >= 0 && totalRx >= _prevNetRx && totalTx >= _prevNetTx)
+                {
+                    double dt = Math.Max(0.2, (netNow - _prevNetTime).TotalSeconds);
+                    t.NetDownMbps = Math.Round(((totalRx - _prevNetRx) * 8.0) / (dt * 1000000.0), 2);
+                    t.NetUpMbps = Math.Round(((totalTx - _prevNetTx) * 8.0) / (dt * 1000000.0), 2);
+                }
+                _prevNetRx = totalRx; _prevNetTx = totalTx; _prevNetTime = netNow;
+
+                var candidates = upIfaces
+                    .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
+                    .ThenByDescending(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211);
+
+                foreach (var ni in candidates)
+                {
+                    var props = ni.GetIPProperties();
+                    var ipv4 = props.UnicastAddresses.FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
+                    var gw = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork);
+                    if (ipv4 != null)
+                    {
+                        t.LocalIp = ipv4.Address.ToString();
+                        if (gw != null) t.GatewayIp = gw.Address.ToString();
+                        break;
+                    }
+                }
+                if (includePing && t.GatewayIp != "--")
+                {
+                    using (var ping = new Ping())
+                    {
+                        var reply = ping.Send(t.GatewayIp, 400);
+                        if (reply != null && reply.Status == IPStatus.Success) t.PingMs = reply.RoundtripTime;
+                    }
+                }
+            }
+            catch { }
+
+            // 8. Top Processes via native Process.GetProcesses() + PDH Working Set Private (matches Task Manager)
+            if (includeProcesses)
+            {
+                try
+                {
+                    var wsPrivByPid = new Dictionary<int, double>();
+                    if (_cProcWsPriv != IntPtr.Zero)
+                    {
+                        uint szPw = 0, cntPw = 0;
+                        NativeWin32.PdhGetFormattedCounterArray(_cProcWsPriv, 0x200, ref szPw, ref cntPw, IntPtr.Zero);
+                        if (szPw > 0 && cntPw > 0)
+                        {
+                            IntPtr buf = GetPdhBuffer((int)szPw);
+                            if (NativeWin32.PdhGetFormattedCounterArray(_cProcWsPriv, 0x200, ref szPw, ref cntPw, buf) == 0)
+                            {
+                                int itemSz = Marshal.SizeOf(typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                for (int i = 0; i < cntPw; i++)
+                                {
+                                    var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                    if (item.CStatus != 0) continue;
+                                    string nm = Marshal.PtrToStringUni(item.szName) ?? "";
+                                    int colon = nm.LastIndexOf(':');
+                                    int pid;
+                                    if (colon > 0 && int.TryParse(nm.Substring(colon + 1), out pid))
+                                        wsPrivByPid[pid] = Math.Round(item.doubleValue / (1024.0 * 1024.0), 1);
+                                }
+                            }
+                        }
+                    }
+
+                    DateTime pNow = DateTime.Now;
+                    double elapsedMs = _prevProcTime != DateTime.MinValue ? Math.Max(100.0, (pNow - _prevProcTime).TotalMilliseconds) : 0;
+                    int logical = Math.Max(1, Environment.ProcessorCount);
+                    var procs = Process.GetProcesses();
+                    foreach (var p in procs)
+                    {
+                        using (p)
+                        {
+                            try
+                            {
+                                int pid = p.Id;
+                                string pname = p.ProcessName;
+                                if (pid == 0 || string.Equals(pname, "Idle", StringComparison.OrdinalIgnoreCase)) continue;
+
+                                double cpuPct = 0;
+                                try
+                                {
+                                    TimeSpan tot = p.TotalProcessorTime;
+                                    TimeSpan prev;
+                                    if (elapsedMs > 0 && _prevProcCpu.TryGetValue(pid, out prev))
+                                    {
+                                        double usedMs = (tot - prev).TotalMilliseconds;
+                                        cpuPct = Math.Max(0, Math.Min(100.0, Math.Round((usedMs / (elapsedMs * logical)) * 100.0, 1)));
+                                    }
+                                    _prevProcCpu[pid] = tot;
+                                }
+                                catch { }
+
+                                double ramMb;
+                                if (!wsPrivByPid.TryGetValue(pid, out ramMb))
+                                {
+                                    try { ramMb = Math.Round(p.WorkingSet64 / (1024.0 * 1024.0), 1); }
+                                    catch { ramMb = 0; }
+                                }
+                                int gpuPct;
+                                gpuByPid.TryGetValue(pid, out gpuPct);
+                                t.Processes.Add(new ProcessSample { Pid = pid, Name = pname, CpuPct = cpuPct, RamMB = ramMb, GpuPct = gpuPct });
+                            }
+                            catch { }
+                        }
+                    }
+                    _prevProcTime = pNow;
+                }
+                catch { }
+            }
+
+            sw.Stop();
+            t.PollMs = sw.ElapsedMilliseconds;
+            return t;
+        }
+
+        static string SafeStr(object o) { return o == null ? "" : o.ToString(); }
+        static int SafeInt(object o) { int v; return o != null && int.TryParse(o.ToString(), out v) ? v : 0; }
+        static double SafeDbl(object o) { double v; return o != null && double.TryParse(o.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out v) ? v : 0; }
+    }
+    #endregion
+
+    #region Sensor Graph Popup Window
+    public class SensorDetailWindow : Window
+    {
+        readonly string _sensorKey;
+        readonly Func<Dictionary<string, SensorStat>> _getStats;
+        readonly Canvas _canvas;
+        readonly TextBlock _txtCurr, _txtMin, _txtMax, _txtAvg;
+        readonly DispatcherTimer _timer = new DispatcherTimer();
+
+        public SensorDetailWindow(string sensorKey, string title, Func<Dictionary<string, SensorStat>> getStats)
+        {
+            _sensorKey = sensorKey;
+            _getStats = getStats;
+
+            Title = "Sensor Graph — " + title;
+            Width = 640;
+            Height = 390;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Background = SysPulseWindow.BrushHex("#0B0F19");
+            Foreground = SysPulseWindow.BrushHex("#F8FAFC");
+            FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
+            Icon = SysPulseWindow.LoadAppIconSource();
+
+            SourceInitialized += (s, e) =>
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                int dark = 1;
+                NativeWin32.DwmSetWindowAttribute(hwnd, NativeWin32.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            };
+
+            var root = new StackPanel { Margin = new Thickness(18) };
+            root.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 12) });
+
+            var statsGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, -8, 14) };
+            statsGrid.Children.Add(MakeStatBox("CURRENT", out _txtCurr));
+            statsGrid.Children.Add(MakeStatBox("MINIMUM", out _txtMin));
+            statsGrid.Children.Add(MakeStatBox("MAXIMUM", out _txtMax));
+            statsGrid.Children.Add(MakeStatBox("AVERAGE", out _txtAvg));
+            root.Children.Add(statsGrid);
+
+            var box = new Border { Background = SysPulseWindow.BrushHex("#0D1322"), BorderBrush = SysPulseWindow.BrushHex("#24314D"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Height = 210 };
+            _canvas = new Canvas { ClipToBounds = true };
+            _canvas.SizeChanged += (s, e) => Redraw();
+            box.Child = _canvas;
+            root.Children.Add(box);
+            Content = root;
+
+            Loaded += (s, e) => { Redraw(); _timer.Interval = TimeSpan.FromSeconds(1); _timer.Tick += (ts, te) => Redraw(); _timer.Start(); };
+            Closed += (s, e) => _timer.Stop();
+        }
+
+        static Border MakeStatBox(string lbl, out TextBlock val)
+        {
+            var b = new Border { Background = SysPulseWindow.BrushHex("#131B2E"), BorderBrush = SysPulseWindow.BrushHex("#24314D"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10), Margin = new Thickness(0, 0, 8, 0) };
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = lbl, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = SysPulseWindow.BrushHex("#94A3B8") });
+            val = new TextBlock { Text = "--", FontSize = 16, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 4, 0, 0) };
+            st.Children.Add(val);
+            b.Child = st;
+            return b;
+        }
+
+        void Redraw()
+        {
+            SensorStat s;
+            if (!_getStats().TryGetValue(_sensorKey, out s)) return;
+            _txtCurr.Text = SysPulseWindow.FmtSensor(s.Current, s.Unit);
+            _txtCurr.Foreground = SysPulseWindow.BrushHex(s.ColorHex);
+            _txtMin.Text = SysPulseWindow.FmtSensor(s.Min, s.Unit);
+            _txtMax.Text = SysPulseWindow.FmtSensor(s.Max, s.Unit);
+            _txtAvg.Text = SysPulseWindow.FmtSensor(s.Average, s.Unit);
+
+            _canvas.Children.Clear();
+            double w = _canvas.ActualWidth, h = _canvas.ActualHeight;
+            if (w < 20 || h < 20 || s.Samples.Count < 2) return;
+
+            double min = s.Samples.Min(), max = s.Samples.Max();
+            if (Math.Abs(max - min) < 0.01) { min = Math.Max(0, min - 5); max = max + 5; }
+            else { double pad = (max - min) * 0.15; min = Math.Max(0, min - pad); max += pad; }
+
+            foreach (double frac in new[] { 0.0, 0.5, 1.0 })
+            {
+                double y = h - 14 - frac * (h - 28);
+                _canvas.Children.Add(new Line { X1 = 0, X2 = w, Y1 = y, Y2 = y, Stroke = SysPulseWindow.BrushHex("#1E293B"), StrokeThickness = 1 });
+                var tb = new TextBlock { Text = (min + frac * (max - min)).ToString("0.0") + " " + s.Unit, FontSize = 10, Foreground = SysPulseWindow.BrushHex("#64748B"), FontFamily = new FontFamily("Cascadia Code, Consolas") };
+                Canvas.SetLeft(tb, 6);
+                Canvas.SetTop(tb, y - 13);
+                _canvas.Children.Add(tb);
+            }
+
+            var pl = new Polyline { Stroke = SysPulseWindow.BrushHex(s.ColorHex), StrokeThickness = 2.4, StrokeLineJoin = PenLineJoin.Round };
+            var pts = new PointCollection();
+            for (int i = 0; i < s.Samples.Count; i++)
+            {
+                double x = 8 + (i / (double)(s.Samples.Count - 1)) * (w - 16);
+                double norm = (s.Samples[i] - min) / (max - min);
+                double y = h - 14 - norm * (h - 28);
+                pts.Add(new Point(x, y));
+            }
+            pl.Points = pts;
+            _canvas.Children.Add(pl);
+        }
+    }
+    #endregion
+
+    #region WPF Modern Application Window
+    public class SysPulseWindow : Window
+    {
+        readonly string _baseDir;
+        readonly string _dataDir;
+        readonly string _exportsDir;
+        readonly string _settingsPath;
+        readonly string _historyPath;
+
+        AppSettings _settings = new AppSettings();
+        List<HealthHistoryEntry> _healthHistory = new List<HealthHistoryEntry>();
+        readonly TelemetryCollector _collector = new TelemetryCollector();
+        readonly DispatcherTimer _timer = new DispatcherTimer();
+        bool _isPolling = false;
+        bool _paused = false;
+        bool _forceExit = false;
+        bool _miniMode = false;
+        bool _trayHintShown = false;
+
+        // Session CSV Recorder & Alerts
+        bool _isRecording = false;
+        string _recordingPath = "";
+        int _recordingCount = 0;
+        DateTime _lastAlertTime = DateTime.MinValue;
+        DateTime _lastHistorySave = DateTime.MinValue;
+
+        // Tray Icon
+        System.Windows.Forms.NotifyIcon _trayIcon;
+
+        // Stats & Histories
+        readonly Dictionary<string, SensorStat> _stats = new Dictionary<string, SensorStat>();
+        readonly List<double> _histCpu = new List<double>();
+        readonly List<double> _histGpu = new List<double>();
+        readonly List<double> _histTemp = new List<double>();
+        readonly List<double> _histRam = new List<double>();
+        readonly List<double> _histWatts = new List<double>();
+        readonly List<double> _histNetDown = new List<double>();
+        readonly List<double> _histNetUp = new List<double>();
+        readonly SortedDictionary<int, double> _chargeCurve = new SortedDictionary<int, double>();
+        const int MaxHist = 60;
+        TelemetrySnapshot _latest;
+        string _procSortMode = "CPU";
+
+        static readonly Dictionary<string, Brush> _brushCache = new Dictionary<string, Brush>(StringComparer.OrdinalIgnoreCase);
+        static readonly FontFamily FontMono = new FontFamily("Cascadia Code, Consolas");
+        static readonly FontFamily FontUi = new FontFamily("Segoe UI");
+
+        // Brushes
+        static readonly Brush BgWindow = BrushHex("#0B0F19");
+        static readonly Brush BgSidebar = BrushHex("#0E1424");
+        static readonly Brush BgCard = BrushHex("#131B2E");
+        static readonly Brush BgInner = BrushHex("#0D1322");
+        static readonly Brush BorderCard = BrushHex("#24314D");
+        static readonly Brush TextPrimary = BrushHex("#F8FAFC");
+        static readonly Brush TextMuted = BrushHex("#94A3B8");
+        static readonly Brush AccBlue = BrushHex("#38BDF8");
+        static readonly Brush AccPurple = BrushHex("#A78BFA");
+        static readonly Brush AccCyan = BrushHex("#22D3EE");
+        static readonly Brush AccGreen = BrushHex("#4ADE80");
+        static readonly Brush AccAmber = BrushHex("#FBBF24");
+        static readonly Brush AccRed = BrushHex("#F87171");
+
+        // Layout Roots (Full vs Mini)
+        FrameworkElement _fullRoot;
+        FrameworkElement _miniRoot;
+        TextBlock _miniCpu, _miniTemp, _miniPower, _miniSsd;
+
+        // Navigation
+        readonly Dictionary<string, Button> _navButtons = new Dictionary<string, Button>();
+        readonly Dictionary<string, FrameworkElement> _tabPanels = new Dictionary<string, FrameworkElement>();
+        string _activeTab = "Overview";
+
+        // Sidebar footer & Topbar
+        Ellipse _liveDot;
+        TextBlock _txtLiveStatus, _txtUptime, _txtPollMs;
+        TextBlock _txtTopHardware, _txtPowerModeBadge, _txtToast, _txtAlertBanner;
+        Border _alertBannerBorder;
+        Button _btnPause;
+        CheckBox _chkOnTop;
+        ComboBox _cmbRate;
+
+        // Overview controls
+        TextBlock _ovCpuVal, _ovCpuBadge, _ovCpuSub; Border _ovCpuBar;
+        TextBlock _ovGpuVal, _ovGpuBadge, _ovGpuSub; Border _ovGpuBar;
+        TextBlock _ovMemVal, _ovMemBadge, _ovMemSub; Border _ovMemBar;
+        TextBlock _ovTempVal, _ovTempBadge, _ovTempSub; Border _ovTempBar;
+        TextBlock _ovBatVal, _ovBatBadge, _ovBatSub; Border _ovBatBar;
+        WrapPanel _pinnedWrap, _thermalPills;
+        Canvas _chartCompute, _chartPowerMem;
+        TextBlock _ovDiskRead, _ovDiskWrite, _ovNetDown, _ovNetUp;
+
+        // Sensors, CPU, Processes, Power, Storage, Network, Alerts, Summary
+        TextBox _txtSensorSearch;
+        StackPanel _sensorsListHost;
+        TextBlock _cpuTitle, _cpuSub, _cpuBadge, _gpuMemBadge;
+        WrapPanel _coresWrap;
+        UniformGrid _gpuEnginesGrid;
+        StackPanel _procListHost;
+        readonly Dictionary<string, Button> _procSortBtns = new Dictionary<string, Button>();
+        bool _groupProcsByApp = true;
+        Button _btnGroupProcs;
+        TextBlock _pwLabel, _pwWatts, _pwSub, _pwPct, _pwEta, _pwVolts, _pwAmps, _pwEnergy, _pwHealth, _pwPeakAvg;
+        Canvas _chartBattery, _chartChargeCurve;
+        StackPanel _storageHost;
+        TextBlock _wfSsid, _wfBand, _wfLink, _wfSignal, _wfIp, _wfPing, _wfDown, _wfUp;
+        Canvas _chartNetwork;
+        CheckBox _chkTray, _chkAlerts, _chkPing;
+        TextBox _txtAlertTemp, _txtAlertSsd, _txtAlertWatts;
+        Button _btnRecord;
+        TextBlock _txtRecStatus;
+        StackPanel _historyListHost;
+        WrapPanel _summaryWrap;
+
+        public SysPulseWindow()
+        {
+            _baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            _dataDir = System.IO.Path.Combine(_baseDir, "data");
+            _exportsDir = System.IO.Path.Combine(_baseDir, "exports");
+            _settingsPath = System.IO.Path.Combine(_dataDir, "settings.json");
+            _historyPath = System.IO.Path.Combine(_dataDir, "history.json");
+            Directory.CreateDirectory(_dataDir);
+            Directory.CreateDirectory(_exportsDir);
+            LoadSettings();
+            LoadHealthHistory();
+
+            Title = "SysPulse — Modern Hardware & Sensor Monitor";
+            Width = 1260;
+            Height = 820;
+            MinWidth = 960;
+            MinHeight = 640;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = BgWindow;
+            Foreground = TextPrimary;
+            FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
+            Topmost = _settings.AlwaysOnTop;
+            Icon = LoadAppIconSource();
+
+            InitTrayIcon();
+            _fullRoot = BuildFullUi();
+            _miniRoot = BuildMiniUi();
+            Content = _fullRoot;
+
+            SourceInitialized += (s, e) =>
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                int dark = 1;
+                NativeWin32.DwmSetWindowAttribute(hwnd, NativeWin32.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            };
+
+            Loaded += async (s, e) =>
+            {
+                SelectTab("Overview");
+                await Task.Run(() => _collector.LoadSummary());
+                ApplySummary(_collector.Summary);
+                await RefreshOnceAsync();
+                _timer.Interval = TimeSpan.FromMilliseconds(_settings.IntervalMs);
+                _timer.Tick += async (ts, te) => await RefreshOnceAsync();
+                _timer.Start();
+            };
+
+            Closing += (s, e) =>
+            {
+                if (!_forceExit && _settings.MinimizeToTray)
+                {
+                    e.Cancel = true;
+                    Hide();
+                    if (!_trayHintShown && _trayIcon != null)
+                    {
+                        _trayHintShown = true;
+                        _trayIcon.ShowBalloonTip(2500, "SysPulse", "Minimized to tray. Right-click the tray icon to Exit.", System.Windows.Forms.ToolTipIcon.Info);
+                    }
+                    return;
+                }
+                _timer.Stop();
+                SaveSettings();
+                _collector.Dispose();
+                if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
+            };
+        }
+
+        static ImageSource _cachedAppIcon;
+        public static ImageSource LoadAppIconSource()
+        {
+            if (_cachedAppIcon != null) return _cachedAppIcon;
+            try
+            {
+                string exe = Process.GetCurrentProcess().MainModule.FileName;
+                using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(exe))
+                {
+                    if (ico != null)
+                    {
+                        var src = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                        src.Freeze();
+                        _cachedAppIcon = src;
+                        return src;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        void InitTrayIcon()
+        {
+            _trayIcon = new System.Windows.Forms.NotifyIcon();
+            try
+            {
+                string exe = Process.GetCurrentProcess().MainModule.FileName;
+                var assoc = System.Drawing.Icon.ExtractAssociatedIcon(exe);
+                if (assoc != null)
+                {
+                    _trayIcon.Icon = assoc;
+                }
+                else
+                {
+                    using (var bmp = new System.Drawing.Bitmap(32, 32))
+                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        g.Clear(System.Drawing.Color.FromArgb(14, 116, 144));
+                        IntPtr hIcon = bmp.GetHicon();
+                        _trayIcon.Icon = (System.Drawing.Icon)System.Drawing.Icon.FromHandle(hIcon).Clone();
+                        NativeWin32.DestroyIcon(hIcon);
+                    }
+                }
+            }
+            catch { }
+            _trayIcon.Text = "SysPulse Hardware Monitor";
+            _trayIcon.Visible = true;
+            _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
+
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            menu.Items.Add("Open SysPulse", null, (s, e) => RestoreFromTray());
+            menu.Items.Add("Toggle Mini Mode", null, (s, e) => { RestoreFromTray(); ToggleMiniMode(); });
+            menu.Items.Add("Export Health Report", null, (s, e) => ExportHealthReport());
+            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            menu.Items.Add("Exit SysPulse", null, (s, e) => { _forceExit = true; Close(); });
+            _trayIcon.ContextMenuStrip = menu;
+        }
+
+        void RestoreFromTray()
+        {
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+
+        void ToggleMiniMode()
+        {
+            _miniMode = !_miniMode;
+            if (_miniMode)
+            {
+                Width = 430;
+                Height = 148;
+                MinWidth = 380;
+                MinHeight = 135;
+                ResizeMode = ResizeMode.NoResize;
+                Topmost = true;
+                Content = _miniRoot;
+            }
+            else
+            {
+                ResizeMode = ResizeMode.CanResize;
+                MinWidth = 960;
+                MinHeight = 640;
+                Width = 1260;
+                Height = 820;
+                Topmost = _settings.AlwaysOnTop;
+                Content = _fullRoot;
+            }
+            if (_latest != null) RenderSnapshot(_latest);
+        }
+
+        static bool IsSafeLocalFile(string path, long maxBytes = 2 * 1024 * 1024)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                var fi = new FileInfo(path);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                return fi.Length >= 0 && fi.Length <= maxBytes;
+            }
+            catch { return false; }
+        }
+
+        void NormalizeSettings()
+        {
+            if (_settings == null) _settings = new AppSettings();
+            if (_settings.IntervalMs < 500 || _settings.IntervalMs > 60000) _settings.IntervalMs = 1500;
+            if (double.IsNaN(_settings.AlertTempC) || double.IsInfinity(_settings.AlertTempC) || _settings.AlertTempC < 20 || _settings.AlertTempC > 120) _settings.AlertTempC = 78.0;
+            if (double.IsNaN(_settings.AlertSsdTempC) || double.IsInfinity(_settings.AlertSsdTempC) || _settings.AlertSsdTempC < 20 || _settings.AlertSsdTempC > 110) _settings.AlertSsdTempC = 65.0;
+            if (double.IsNaN(_settings.AlertMinChargeW) || double.IsInfinity(_settings.AlertMinChargeW) || _settings.AlertMinChargeW < 1 || _settings.AlertMinChargeW > 200) _settings.AlertMinChargeW = 15.0;
+            if (_settings.PinnedSensors == null) _settings.PinnedSensors = new List<string>();
+            _settings.PinnedSensors = _settings.PinnedSensors.Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 64).Distinct().Take(24).ToList();
+        }
+
+        void LoadSettings()
+        {
+            try
+            {
+                if (IsSafeLocalFile(_settingsPath))
+                {
+                    using (var fs = File.OpenRead(_settingsPath))
+                    {
+                        var ser = new DataContractJsonSerializer(typeof(AppSettings));
+                        var loaded = ser.ReadObject(fs) as AppSettings;
+                        if (loaded != null) _settings = loaded;
+                    }
+                }
+            }
+            catch { }
+            NormalizeSettings();
+        }
+
+        void SaveSettings()
+        {
+            NormalizeSettings();
+            try
+            {
+                string tmp = _settingsPath + ".tmp";
+                using (var fs = File.Create(tmp))
+                {
+                    var ser = new DataContractJsonSerializer(typeof(AppSettings));
+                    ser.WriteObject(fs, _settings);
+                }
+                if (File.Exists(_settingsPath)) File.Replace(tmp, _settingsPath, null);
+                else File.Move(tmp, _settingsPath);
+            }
+            catch { }
+        }
+
+        void LoadHealthHistory()
+        {
+            try
+            {
+                if (IsSafeLocalFile(_historyPath))
+                {
+                    using (var fs = File.OpenRead(_historyPath))
+                    {
+                        var ser = new DataContractJsonSerializer(typeof(List<HealthHistoryEntry>));
+                        var list = ser.ReadObject(fs) as List<HealthHistoryEntry>;
+                        if (list != null) _healthHistory = list.Take(365).ToList();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        void RecordHealthHistoryIfNeeded(TelemetrySnapshot t)
+        {
+            if (_collector.Summary == null) return;
+            if ((DateTime.Now - _lastHistorySave).TotalHours < 6 && _healthHistory.Count > 0) return;
+
+            var s = _collector.Summary;
+            var d0 = t.DrivesSmart.FirstOrDefault(d => d.HasSmart);
+            var entry = new HealthHistoryEntry
+            {
+                Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
+                BatteryFullWh = s.BatteryFullWh,
+                BatteryHealthPct = s.BatteryHealthPct,
+                BatteryCycles = s.BatteryCycles,
+                SsdHealthPct = d0 != null ? d0.HealthPct : 0,
+                SsdWrittenGB = d0 != null ? d0.DataWrittenGB : 0,
+                SsdReadGB = d0 != null ? d0.DataReadGB : 0,
+                SsdPowerOnHours = d0 != null ? d0.PowerOnHours : 0
+            };
+
+            var last = _healthHistory.LastOrDefault();
+            if (last != null && last.Timestamp.Substring(0, 10) == entry.Timestamp.Substring(0, 10)
+                && Math.Abs(last.BatteryFullWh - entry.BatteryFullWh) < 0.05
+                && Math.Abs(last.SsdWrittenGB - entry.SsdWrittenGB) < 1.0)
+            {
+                _lastHistorySave = DateTime.Now;
+                return;
+            }
+
+            _healthHistory.Add(entry);
+            if (_healthHistory.Count > 365) _healthHistory.RemoveAt(0);
+            _lastHistorySave = DateTime.Now;
+            try
+            {
+                using (var fs = File.Create(_historyPath))
+                {
+                    var ser = new DataContractJsonSerializer(typeof(List<HealthHistoryEntry>));
+                    ser.WriteObject(fs, _healthHistory);
+                }
+            }
+            catch { }
+        }
+
+        public static Brush BrushHex(string hex)
+        {
+            Brush cached;
+            if (_brushCache.TryGetValue(hex, out cached)) return cached;
+            var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            b.Freeze();
+            _brushCache[hex] = b;
+            return b;
+        }
+
+        static Border MakeCard(double pad = 16)
+        {
+            return new Border { Background = BgCard, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(pad) };
+        }
+
+        static Border MakeBadge(string text, Brush fg, string bgHex, out TextBlock lbl)
+        {
+            lbl = new TextBlock { Text = text, Foreground = fg, FontSize = 11, FontWeight = FontWeights.SemiBold };
+            return new Border { Background = BrushHex(bgHex), BorderBrush = fg, BorderThickness = new Thickness(0.75), CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 2, 8, 2), Child = lbl };
+        }
+
+        static Button MakeToolbarBtn(string text, bool primary = false)
+        {
+            return new Button
+            {
+                Content = text,
+                Foreground = primary ? BrushHex("#BAE6FD") : TextPrimary,
+                Background = primary ? BrushHex("#123552") : BrushHex("#1B253B"),
+                BorderBrush = primary ? AccBlue : BorderCard,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(6, 0, 0, 0),
+                FontSize = 11.5,
+                Cursor = Cursors.Hand
+            };
+        }
+
+        FrameworkElement BuildMiniUi()
+        {
+            var card = MakeCard(12);
+            card.Margin = new Thickness(8);
+            var st = new StackPanel();
+            var top = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            top.Children.Add(new TextBlock { Text = "⚡ SysPulse Mini", FontSize = 12, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            var btnExp = MakeToolbarBtn("Expand", true);
+            btnExp.HorizontalAlignment = HorizontalAlignment.Right;
+            btnExp.Click += (s, e) => ToggleMiniMode();
+            top.Children.Add(btnExp);
+            st.Children.Add(top);
+
+            var grid = new UniformGrid { Columns = 4 };
+            grid.Children.Add(MakeIoBox("CPU", out _miniCpu));
+            grid.Children.Add(MakeIoBox("Peak Temp", out _miniTemp));
+            grid.Children.Add(MakeIoBox("Battery", out _miniPower));
+            grid.Children.Add(MakeIoBox("SSD Temp", out _miniSsd));
+            st.Children.Add(grid);
+            card.Child = st;
+            return card;
+        }
+
+        FrameworkElement BuildFullUi()
+        {
+            var root = new Grid();
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var sidebarBorder = new Border { Background = BgSidebar, BorderBrush = BorderCard, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(12, 16, 12, 14) };
+            var sideGrid = new Grid();
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var brandPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 0, 14) };
+            var logoCanvas = new Canvas { Width = 28, Height = 28 };
+            var logoLine = new Polyline
+            {
+                Stroke = AccBlue, StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+                Points = new PointCollection { new Point(3, 15), new Point(9, 15), new Point(12, 6), new Point(16, 22), new Point(20, 11), new Point(22, 15), new Point(25, 15) }
+            };
+            var logoDot = new Ellipse { Width = 4.5, Height = 4.5, Fill = AccGreen };
+            Canvas.SetLeft(logoDot, 9.8); Canvas.SetTop(logoDot, 3.8);
+            logoCanvas.Children.Add(logoLine);
+            logoCanvas.Children.Add(logoDot);
+
+            var iconBox = new Border
+            {
+                Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
+                Background = BgInner,
+                BorderBrush = AccBlue,
+                BorderThickness = new Thickness(1.2),
+                Margin = new Thickness(0, 0, 10, 0),
+                Child = logoCanvas
+            };
+            var brandText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            brandText.Children.Add(new TextBlock { Text = "SysPulse", FontSize = 16.5, FontWeight = FontWeights.Bold });
+            brandText.Children.Add(new TextBlock { Text = "Hardware & Sensors", FontSize = 10.5, Foreground = TextMuted });
+            brandPanel.Children.Add(iconBox);
+            brandPanel.Children.Add(brandText);
+            Grid.SetRow(brandPanel, 0);
+            sideGrid.Children.Add(brandPanel);
+
+            var navStack = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
+            foreach (var tabName in new[] { "Overview", "All Sensors", "CPU & GPU", "Processes", "Battery & Power", "Storage & SSD", "Network & Wi-Fi", "Alerts & Logs", "System Summary" })
+            {
+                var btn = new Button
+                {
+                    Content = "  •  " + tabName,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 3),
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.Medium,
+                    Background = Brushes.Transparent,
+                    BorderBrush = Brushes.Transparent,
+                    BorderThickness = new Thickness(1),
+                    Foreground = TextMuted,
+                    Cursor = Cursors.Hand
+                };
+                string captured = tabName;
+                btn.Click += (s, e) => SelectTab(captured);
+                _navButtons[tabName] = btn;
+                navStack.Children.Add(btn);
+            }
+            Grid.SetRow(navStack, 1);
+            sideGrid.Children.Add(navStack);
+
+            var footCard = MakeCard(11);
+            var footStack = new StackPanel();
+            var liveRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
+            _liveDot = new Ellipse { Width = 8, Height = 8, Fill = AccGreen, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            _txtLiveStatus = new TextBlock { Text = "Connecting...", FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+            liveRow.Children.Add(_liveDot);
+            liveRow.Children.Add(_txtLiveStatus);
+            footStack.Children.Add(liveRow);
+            footStack.Children.Add(MakeMetaRow("Uptime", out _txtUptime));
+            footStack.Children.Add(MakeMetaRow("Poll latency", out _txtPollMs));
+            footStack.Children.Add(new TextBlock { Text = RuntimeInformation.ProcessArchitecture + " • " + _baseDir.TrimEnd('\\'), FontSize = 10, Foreground = TextMuted, Margin = new Thickness(0, 5, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+            footCard.Child = footStack;
+            Grid.SetRow(footCard, 2);
+            sideGrid.Children.Add(footCard);
+
+            sidebarBorder.Child = sideGrid;
+            Grid.SetColumn(sidebarBorder, 0);
+            root.Children.Add(sidebarBorder);
+
+            var mainGrid = new Grid();
+            mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var topBar = new Border { Background = BrushHex("#0D1322"), BorderBrush = BorderCard, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 10, 18, 10) };
+            var topGrid = new Grid();
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var topLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            var hwRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _txtTopHardware = new TextBlock { Text = "Detecting hardware...", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 460 };
+            var pmBadge = MakeBadge("Balanced", AccCyan, "#0D303A", out _txtPowerModeBadge);
+            pmBadge.Margin = new Thickness(10, 0, 0, 0);
+            hwRow.Children.Add(_txtTopHardware);
+            hwRow.Children.Add(pmBadge);
+            _txtToast = new TextBlock { Text = "", FontSize = 11, Foreground = AccGreen, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 2, 0, 0) };
+            topLeft.Children.Add(hwRow);
+            topLeft.Children.Add(_txtToast);
+            Grid.SetColumn(topLeft, 0);
+            topGrid.Children.Add(topLeft);
+
+            var topControls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _chkOnTop = new CheckBox { Content = "Top", Foreground = TextMuted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), IsChecked = _settings.AlwaysOnTop, FontSize = 11.5 };
+            _chkOnTop.Checked += (s, e) => { Topmost = true; _settings.AlwaysOnTop = true; SaveSettings(); };
+            _chkOnTop.Unchecked += (s, e) => { Topmost = false; _settings.AlwaysOnTop = false; SaveSettings(); };
+            topControls.Children.Add(_chkOnTop);
+
+            _cmbRate = new ComboBox { Width = 68, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var pair in new[] { new KeyValuePair<string, int>("1.0s", 1000), new KeyValuePair<string, int>("1.5s", 1500), new KeyValuePair<string, int>("3.0s", 3000), new KeyValuePair<string, int>("5.0s", 5000) })
+            {
+                var item = new ComboBoxItem { Content = pair.Key, Tag = pair.Value };
+                _cmbRate.Items.Add(item);
+                if (pair.Value == _settings.IntervalMs) _cmbRate.SelectedItem = item;
+            }
+            if (_cmbRate.SelectedItem == null) _cmbRate.SelectedIndex = 1;
+            _cmbRate.SelectionChanged += (s, e) =>
+            {
+                var item = _cmbRate.SelectedItem as ComboBoxItem;
+                if (item != null && item.Tag is int) { _settings.IntervalMs = (int)item.Tag; _timer.Interval = TimeSpan.FromMilliseconds(_settings.IntervalMs); SaveSettings(); }
+            };
+            topControls.Children.Add(_cmbRate);
+
+            _btnPause = MakeToolbarBtn("Pause");
+            _btnPause.Click += (s, e) => { _paused = !_paused; _btnPause.Content = _paused ? "Resume" : "Pause"; _liveDot.Fill = _paused ? AccAmber : AccGreen; if (_paused) _txtLiveStatus.Text = "PAUSED"; };
+            topControls.Children.Add(_btnPause);
+
+            var btnReset = MakeToolbarBtn("Reset");
+            btnReset.Click += (s, e) => { _stats.Clear(); if (_latest != null) RenderSnapshot(_latest); };
+            topControls.Children.Add(btnReset);
+
+            var btnMini = MakeToolbarBtn("Mini");
+            btnMini.Click += (s, e) => ToggleMiniMode();
+            topControls.Children.Add(btnMini);
+
+            var btnTray = MakeToolbarBtn("Tray");
+            btnTray.Click += (s, e) => Hide();
+            topControls.Children.Add(btnTray);
+
+            var btnReport = MakeToolbarBtn("Health Report");
+            btnReport.Click += (s, e) => ExportHealthReport();
+            topControls.Children.Add(btnReport);
+
+            var btnExport = MakeToolbarBtn("Export CSV", true);
+            btnExport.Click += (s, e) => ExportCsvToDDrive();
+            topControls.Children.Add(btnExport);
+
+            Grid.SetColumn(topControls, 1);
+            topGrid.Children.Add(topControls);
+            topBar.Child = topGrid;
+            Grid.SetRow(topBar, 0);
+            mainGrid.Children.Add(topBar);
+
+            // Alert Banner
+            _alertBannerBorder = new Border { Background = BrushHex("#450A0A"), BorderBrush = AccRed, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 6, 18, 6), Visibility = Visibility.Collapsed };
+            _txtAlertBanner = new TextBlock { Foreground = BrushHex("#FECACA"), FontSize = 12, FontWeight = FontWeights.SemiBold };
+            _alertBannerBorder.Child = _txtAlertBanner;
+            Grid.SetRow(_alertBannerBorder, 1);
+            mainGrid.Children.Add(_alertBannerBorder);
+
+            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 16, 18, 22) };
+            var contentHost = new Grid();
+            _tabPanels["Overview"] = BuildOverviewTab();
+            _tabPanels["All Sensors"] = BuildSensorsTab();
+            _tabPanels["CPU & GPU"] = BuildCpuTab();
+            _tabPanels["Processes"] = BuildProcessesTab();
+            _tabPanels["Battery & Power"] = BuildPowerTab();
+            _tabPanels["Storage & SSD"] = BuildStorageTab();
+            _tabPanels["Network & Wi-Fi"] = BuildNetworkTab();
+            _tabPanels["Alerts & Logs"] = BuildAlertsLogsTab();
+            _tabPanels["System Summary"] = BuildSummaryTab();
+            foreach (var p in _tabPanels.Values) { p.Visibility = Visibility.Collapsed; contentHost.Children.Add(p); }
+            scroll.Content = contentHost;
+            Grid.SetRow(scroll, 2);
+            mainGrid.Children.Add(scroll);
+
+            Grid.SetColumn(mainGrid, 1);
+            root.Children.Add(mainGrid);
+            return root;
+        }
+
+        static Grid MakeMetaRow(string label, out TextBlock valBlock)
+        {
+            var g = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            g.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Left });
+            valBlock = new TextBlock { Text = "--", FontSize = 11, FontFamily = new FontFamily("Cascadia Code, Consolas"), HorizontalAlignment = HorizontalAlignment.Right };
+            g.Children.Add(valBlock);
+            return g;
+        }
+
+        void SelectTab(string tabName)
+        {
+            if (!_tabPanels.ContainsKey(tabName)) tabName = "Overview";
+            _activeTab = tabName;
+            _settings.ActiveTab = tabName;
+            foreach (var kv in _tabPanels) kv.Value.Visibility = kv.Key == tabName ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var kv in _navButtons)
+            {
+                bool active = kv.Key == tabName;
+                kv.Value.Background = active ? BrushHex("#152B47") : Brushes.Transparent;
+                kv.Value.BorderBrush = active ? BrushHex("#2A5480") : Brushes.Transparent;
+                kv.Value.Foreground = active ? TextPrimary : TextMuted;
+            }
+            if (_latest != null) RenderSnapshot(_latest);
+        }
+
+        Border MakeKpiCard(string title, Brush accent, string badgeBg, out TextBlock valTxt, out TextBlock badgeTxt, out Border barFill, out TextBlock subTxt)
+        {
+            var card = MakeCard(13);
+            card.Margin = new Thickness(0, 0, 10, 12);
+            var st = new StackPanel();
+            var top = new Grid();
+            top.Children.Add(new TextBlock { Text = title, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = TextMuted, VerticalAlignment = VerticalAlignment.Center });
+            var badge = MakeBadge("--", accent, badgeBg, out badgeTxt);
+            badge.HorizontalAlignment = HorizontalAlignment.Right;
+            top.Children.Add(badge);
+            st.Children.Add(top);
+            valTxt = new TextBlock { Text = "--", FontSize = 24, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 6, 0, 6) };
+            st.Children.Add(valTxt);
+            var track = new Grid { Height = 6, Background = BgInner };
+            barFill = new Border { Background = accent, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
+            track.Children.Add(barFill);
+            st.Children.Add(track);
+            subTxt = new TextBlock { Text = "--", FontSize = 11, Foreground = TextMuted, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            st.Children.Add(subTxt);
+            card.Child = st;
+            return card;
+        }
+
+        FrameworkElement BuildOverviewTab()
+        {
+            var root = new StackPanel();
+            var kpiGrid = new UniformGrid { Columns = 5, Margin = new Thickness(0, 0, -10, 2) };
+            kpiGrid.Children.Add(MakeKpiCard("CPU LOAD", AccBlue, "#102A43", out _ovCpuVal, out _ovCpuBadge, out _ovCpuBar, out _ovCpuSub));
+            kpiGrid.Children.Add(MakeKpiCard("GPU LOAD", AccPurple, "#251842", out _ovGpuVal, out _ovGpuBadge, out _ovGpuBar, out _ovGpuSub));
+            kpiGrid.Children.Add(MakeKpiCard("MEMORY USED", AccCyan, "#0D303A", out _ovMemVal, out _ovMemBadge, out _ovMemBar, out _ovMemSub));
+            kpiGrid.Children.Add(MakeKpiCard("PEAK THERMAL", AccAmber, "#3B2B0B", out _ovTempVal, out _ovTempBadge, out _ovTempBar, out _ovTempSub));
+            kpiGrid.Children.Add(MakeKpiCard("BATTERY POWER", AccGreen, "#113823", out _ovBatVal, out _ovBatBadge, out _ovBatBar, out _ovBatSub));
+            root.Children.Add(kpiGrid);
+
+            // Pinned Favorites strip
+            var pinCard = MakeCard(12);
+            pinCard.Margin = new Thickness(0, 0, 0, 12);
+            var pinSt = new StackPanel();
+            pinSt.Children.Add(new TextBlock { Text = "Pinned Favorite Sensors (pin/unpin in All Sensors)", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = TextMuted, Margin = new Thickness(0, 0, 0, 8) });
+            _pinnedWrap = new WrapPanel();
+            pinSt.Children.Add(_pinnedWrap);
+            pinCard.Child = pinSt;
+            root.Children.Add(pinCard);
+
+            var chartsGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            chartsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            chartsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            chartsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var c1 = MakeChartCard("Compute & Thermals", "CPU % (Blue)  •  GPU % (Purple)  •  Peak °C (Amber)", out _chartCompute, 175);
+            Grid.SetColumn(c1, 0);
+            chartsGrid.Children.Add(c1);
+            var c2 = MakeChartCard("Power & Memory", "Battery Power W (Green)  •  RAM % (Cyan)", out _chartPowerMem, 175);
+            Grid.SetColumn(c2, 2);
+            chartsGrid.Children.Add(c2);
+            root.Children.Add(chartsGrid);
+
+            var bottomGrid = new Grid();
+            bottomGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
+            bottomGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            bottomGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var tzCard = MakeCard(14);
+            var tzStack = new StackPanel();
+            tzStack.Children.Add(new TextBlock { Text = "Active ACPI Thermal Zones (°C)", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+            _thermalPills = new WrapPanel();
+            tzStack.Children.Add(_thermalPills);
+            tzCard.Child = tzStack;
+            Grid.SetColumn(tzCard, 0);
+            bottomGrid.Children.Add(tzCard);
+
+            var ioCard = MakeCard(14);
+            var ioStack = new StackPanel();
+            ioStack.Children.Add(new TextBlock { Text = "I/O Throughput", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+            var ioGrid = new UniformGrid { Columns = 2 };
+            ioGrid.Children.Add(MakeIoBox("Disk Read", out _ovDiskRead));
+            ioGrid.Children.Add(MakeIoBox("Disk Write", out _ovDiskWrite));
+            ioGrid.Children.Add(MakeIoBox("Network Down", out _ovNetDown));
+            ioGrid.Children.Add(MakeIoBox("Network Up", out _ovNetUp));
+            ioStack.Children.Add(ioGrid);
+            ioCard.Child = ioStack;
+            Grid.SetColumn(ioCard, 2);
+            bottomGrid.Children.Add(ioCard);
+
+            root.Children.Add(bottomGrid);
+            return root;
+        }
+
+        Border MakeChartCard(string title, string sub, out Canvas canvas, double height = 190)
+        {
+            var card = MakeCard(14);
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold });
+            st.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = TextMuted, Margin = new Thickness(0, 2, 0, 8) });
+            var box = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Height = height };
+            canvas = new Canvas { ClipToBounds = true };
+            canvas.SizeChanged += (s, e) => { if (_latest != null) RedrawCharts(); };
+            box.Child = canvas;
+            st.Children.Add(box);
+            card.Child = st;
+            return card;
+        }
+
+        Border MakeIoBox(string label, out TextBlock valTxt)
+        {
+            var b = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(9), Margin = new Thickness(3) };
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = label, FontSize = 10.5, Foreground = TextMuted });
+            valTxt = new TextBlock { Text = "--", FontSize = 14, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 3, 0, 0) };
+            st.Children.Add(valTxt);
+            b.Child = st;
+            return b;
+        }
+
+        FrameworkElement BuildSensorsTab()
+        {
+            var card = MakeCard(16);
+            var st = new StackPanel();
+            var hdr = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            var titleStack = new StackPanel();
+            titleStack.Children.Add(new TextBlock { Text = "All Sensors (HWiNFO View)", FontSize = 15, FontWeight = FontWeights.SemiBold });
+            titleStack.Children.Add(new TextBlock { Text = "Click ☆ to pin to Overview  •  Click any sensor name to open full live graph", FontSize = 11.5, Foreground = TextMuted });
+            hdr.Children.Add(titleStack);
+            _txtSensorSearch = new TextBox { Width = 260, Height = 28, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Background = BgInner, Foreground = TextPrimary, BorderBrush = BorderCard, Padding = new Thickness(8, 4, 8, 4) };
+            _txtSensorSearch.TextChanged += (s, e) => RenderSensorList();
+            hdr.Children.Add(_txtSensorSearch);
+            st.Children.Add(hdr);
+
+            var colHdr = MakeSensorRowGrid(true);
+            colHdr.Children.Add(MakeCell("PIN", 0, TextMuted, true));
+            colHdr.Children.Add(MakeCell("SENSOR", 1, TextMuted, true));
+            colHdr.Children.Add(MakeCell("CURRENT", 2, TextMuted, true));
+            colHdr.Children.Add(MakeCell("MINIMUM", 3, TextMuted, true));
+            colHdr.Children.Add(MakeCell("MAXIMUM", 4, TextMuted, true));
+            colHdr.Children.Add(MakeCell("AVERAGE", 5, TextMuted, true));
+            colHdr.Children.Add(MakeCell("TREND", 6, TextMuted, true));
+            st.Children.Add(new Border { BorderBrush = BorderCard, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 6), Child = colHdr });
+
+            _sensorsListHost = new StackPanel();
+            st.Children.Add(_sensorsListHost);
+            card.Child = st;
+            return card;
+        }
+
+        FrameworkElement BuildCpuTab()
+        {
+            var root = new StackPanel();
+            var cpuCard = MakeCard(16);
+            var st = new StackPanel();
+            var hdr = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            var left = new StackPanel();
+            _cpuTitle = new TextBlock { Text = "Processor Cores", FontSize = 15, FontWeight = FontWeights.SemiBold };
+            _cpuSub = new TextBlock { Text = "--", FontSize = 12, Foreground = TextMuted };
+            left.Children.Add(_cpuTitle);
+            left.Children.Add(_cpuSub);
+            hdr.Children.Add(left);
+            var b = MakeBadge("Total --%", AccBlue, "#102A43", out _cpuBadge);
+            b.HorizontalAlignment = HorizontalAlignment.Right;
+            b.VerticalAlignment = VerticalAlignment.Center;
+            hdr.Children.Add(b);
+            st.Children.Add(hdr);
+            _coresWrap = new WrapPanel();
+            st.Children.Add(_coresWrap);
+            cpuCard.Child = st;
+            root.Children.Add(cpuCard);
+
+            var gpuCard = MakeCard(16);
+            gpuCard.Margin = new Thickness(0, 14, 0, 0);
+            var gst = new StackPanel();
+            var ghdr = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            ghdr.Children.Add(new TextBlock { Text = "GPU Engine Breakdown", FontSize = 15, FontWeight = FontWeights.SemiBold });
+            var gb = MakeBadge("Shared: -- MB", AccPurple, "#251842", out _gpuMemBadge);
+            gb.HorizontalAlignment = HorizontalAlignment.Right;
+            ghdr.Children.Add(gb);
+            gst.Children.Add(ghdr);
+            _gpuEnginesGrid = new UniformGrid { Columns = 4 };
+            gst.Children.Add(_gpuEnginesGrid);
+            gpuCard.Child = gst;
+            root.Children.Add(gpuCard);
+            return root;
+        }
+
+        FrameworkElement BuildProcessesTab()
+        {
+            var card = MakeCard(16);
+            var st = new StackPanel();
+            var hdr = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            var left = new StackPanel();
+            left.Children.Add(new TextBlock { Text = "Top Resource Consumers", FontSize = 15, FontWeight = FontWeights.SemiBold });
+            left.Children.Add(new TextBlock { Text = "Live CPU %, Private Working Set RAM (matches Task Manager), and GPU activity", FontSize = 12, Foreground = TextMuted });
+            hdr.Children.Add(left);
+
+            var sortBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            _btnGroupProcs = MakeToolbarBtn("Group by App");
+            _btnGroupProcs.Margin = new Thickness(0, 0, 10, 0);
+            _btnGroupProcs.Click += (s, e) => { _groupProcsByApp = !_groupProcsByApp; UpdateProcSortButtons(); if (_latest != null) RenderProcesses(_latest); };
+            sortBtns.Children.Add(_btnGroupProcs);
+
+            _procSortBtns.Clear();
+            foreach (var mode in new[] { "CPU", "RAM", "GPU" })
+            {
+                string m = mode;
+                var b = MakeToolbarBtn("Sort: " + m);
+                b.Click += (s, e) => { _procSortMode = m; UpdateProcSortButtons(); if (_latest != null) RenderProcesses(_latest); };
+                _procSortBtns[m] = b;
+                sortBtns.Children.Add(b);
+            }
+            UpdateProcSortButtons();
+            hdr.Children.Add(sortBtns);
+            st.Children.Add(hdr);
+
+            _procListHost = new StackPanel();
+            st.Children.Add(_procListHost);
+            card.Child = st;
+            return card;
+        }
+
+        FrameworkElement BuildPowerTab()
+        {
+            var root = new StackPanel();
+            var hero = MakeCard(18);
+            hero.Margin = new Thickness(0, 0, 0, 12);
+            var hg = new Grid();
+            var left = new StackPanel();
+            _pwLabel = new TextBlock { Text = "NET BATTERY POWER", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = TextMuted };
+            _pwWatts = new TextBlock { Text = "-- W", FontSize = 38, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Foreground = AccGreen, Margin = new Thickness(0, 4, 0, 4) };
+            _pwSub = new TextBlock { Text = "Direct IOCTL_BATTERY_QUERY_STATUS", FontSize = 12, Foreground = TextMuted };
+            left.Children.Add(_pwLabel);
+            left.Children.Add(_pwWatts);
+            left.Children.Add(_pwSub);
+            hg.Children.Add(left);
+
+            var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            _pwPct = new TextBlock { Text = "--%", FontSize = 30, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), HorizontalAlignment = HorizontalAlignment.Right };
+            _pwEta = new TextBlock { Text = "Est. --", FontSize = 12, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Right };
+            right.Children.Add(_pwPct);
+            right.Children.Add(_pwEta);
+            hg.Children.Add(right);
+            hero.Child = hg;
+            root.Children.Add(hero);
+
+            var metrics = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, -10, 12) };
+            metrics.Children.Add(MakePowerBox("VOLTAGE", out _pwVolts));
+            metrics.Children.Add(MakePowerBox("EST. CURRENT", out _pwAmps));
+            metrics.Children.Add(MakePowerBox("STORED ENERGY", out _pwEnergy));
+            metrics.Children.Add(MakePowerBox("HEALTH & CYCLES", out _pwHealth));
+            root.Children.Add(metrics);
+
+            var chartsRow = new Grid();
+            chartsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.3, GridUnitType.Star) });
+            chartsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            chartsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var chCard = MakeCard(14);
+            var cst = new StackPanel();
+            var chHdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            chHdr.Children.Add(new TextBlock { Text = "Live Wattage Timeline (W)", FontSize = 13.5, FontWeight = FontWeights.SemiBold });
+            _pwPeakAvg = new TextBlock { Text = "Peak: -- W  •  Avg: -- W", FontSize = 11.5, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Right, FontFamily = new FontFamily("Cascadia Code, Consolas") };
+            chHdr.Children.Add(_pwPeakAvg);
+            cst.Children.Add(chHdr);
+            var cbox = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Height = 190 };
+            _chartBattery = new Canvas { ClipToBounds = true };
+            _chartBattery.SizeChanged += (s, e) => { if (_latest != null) RedrawCharts(); };
+            cbox.Child = _chartBattery;
+            cst.Children.Add(cbox);
+            chCard.Child = cst;
+            Grid.SetColumn(chCard, 0);
+            chartsRow.Children.Add(chCard);
+
+            var ccCard = MakeChartCard("Charging Curve (% vs W)", "Recorded during active charging sessions", out _chartChargeCurve, 190);
+            Grid.SetColumn(ccCard, 2);
+            chartsRow.Children.Add(ccCard);
+            root.Children.Add(chartsRow);
+            return root;
+        }
+
+        Border MakePowerBox(string label, out TextBlock valTxt)
+        {
+            var card = MakeCard(13);
+            card.Margin = new Thickness(0, 0, 10, 0);
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = label, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = TextMuted });
+            valTxt = new TextBlock { Text = "--", FontSize = 18, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 5, 0, 0) };
+            st.Children.Add(valTxt);
+            card.Child = st;
+            return card;
+        }
+
+        FrameworkElement BuildStorageTab()
+        {
+            _storageHost = new StackPanel();
+            _storageHost.Children.Add(new TextBlock { Text = "Loading SSD & storage SMART telemetry...", FontSize = 13, Foreground = TextMuted });
+            return _storageHost;
+        }
+
+        FrameworkElement BuildNetworkTab()
+        {
+            var root = new StackPanel();
+            var wifiHero = MakeCard(16);
+            wifiHero.Margin = new Thickness(0, 0, 0, 12);
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = "Wi-Fi & Network Diagnostics", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
+            var grid = new UniformGrid { Columns = 4 };
+            grid.Children.Add(MakeIoBox("SSID", out _wfSsid));
+            grid.Children.Add(MakeIoBox("Band & Channel", out _wfBand));
+            grid.Children.Add(MakeIoBox("Link Speed (Rx / Tx)", out _wfLink));
+            grid.Children.Add(MakeIoBox("Signal Quality", out _wfSignal));
+            grid.Children.Add(MakeIoBox("Local / Gateway IP", out _wfIp));
+            grid.Children.Add(MakeIoBox("Gateway Ping", out _wfPing));
+            grid.Children.Add(MakeIoBox("Download", out _wfDown));
+            grid.Children.Add(MakeIoBox("Upload", out _wfUp));
+            st.Children.Add(grid);
+            wifiHero.Child = st;
+            root.Children.Add(wifiHero);
+
+            root.Children.Add(MakeChartCard("Network Throughput (Mbps)", "Download (Cyan)  •  Upload (Purple)", out _chartNetwork, 220));
+            return root;
+        }
+
+        FrameworkElement BuildAlertsLogsTab()
+        {
+            var root = new StackPanel();
+
+            // Alerts & Preferences
+            var cfgCard = MakeCard(16);
+            cfgCard.Margin = new Thickness(0, 0, 0, 12);
+            var cst = new StackPanel();
+            cst.Children.Add(new TextBlock { Text = "Alerts, Tray & Diagnostics Preferences", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
+
+            _chkTray = new CheckBox { Content = "Minimize to System Tray when closing window", IsChecked = _settings.MinimizeToTray, Foreground = TextPrimary, Margin = new Thickness(0, 0, 0, 6) };
+            _chkAlerts = new CheckBox { Content = "Enable Thermal & Power Threshold Alerts", IsChecked = _settings.EnableAlerts, Foreground = TextPrimary, Margin = new Thickness(0, 0, 0, 6) };
+            _chkPing = new CheckBox { Content = "Measure live Gateway Ping latency (ms)", IsChecked = _settings.EnablePing, Foreground = TextPrimary, Margin = new Thickness(0, 0, 0, 10) };
+
+            _chkTray.Checked += (s, e) => { _settings.MinimizeToTray = true; SaveSettings(); };
+            _chkTray.Unchecked += (s, e) => { _settings.MinimizeToTray = false; SaveSettings(); };
+            _chkAlerts.Checked += (s, e) => { _settings.EnableAlerts = true; SaveSettings(); };
+            _chkAlerts.Unchecked += (s, e) => { _settings.EnableAlerts = false; SaveSettings(); };
+            _chkPing.Checked += (s, e) => { _settings.EnablePing = true; SaveSettings(); };
+            _chkPing.Unchecked += (s, e) => { _settings.EnablePing = false; SaveSettings(); };
+
+            cst.Children.Add(_chkTray);
+            cst.Children.Add(_chkAlerts);
+            cst.Children.Add(_chkPing);
+
+            var thRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+            thRow.Children.Add(MakeThresholdInput("Max CPU/ACPI Temp (°C):", _settings.AlertTempC.ToString("0"), out _txtAlertTemp));
+            thRow.Children.Add(MakeThresholdInput("Max SSD Temp (°C):", _settings.AlertSsdTempC.ToString("0"), out _txtAlertSsd));
+            thRow.Children.Add(MakeThresholdInput("Min Charge Power (W):", _settings.AlertMinChargeW.ToString("0"), out _txtAlertWatts));
+            var btnSaveTh = MakeToolbarBtn("Save Thresholds", true);
+            btnSaveTh.VerticalAlignment = VerticalAlignment.Bottom;
+            btnSaveTh.Click += (s, e) =>
+            {
+                double v1, v2, v3;
+                if (double.TryParse(_txtAlertTemp.Text, out v1)) _settings.AlertTempC = v1;
+                if (double.TryParse(_txtAlertSsd.Text, out v2)) _settings.AlertSsdTempC = v2;
+                if (double.TryParse(_txtAlertWatts.Text, out v3)) _settings.AlertMinChargeW = v3;
+                NormalizeSettings();
+                _txtAlertTemp.Text = _settings.AlertTempC.ToString("0");
+                _txtAlertSsd.Text = _settings.AlertSsdTempC.ToString("0");
+                _txtAlertWatts.Text = _settings.AlertMinChargeW.ToString("0");
+                SaveSettings();
+                ShowToast("Alert thresholds saved (clamped to safe range)");
+            };
+            thRow.Children.Add(btnSaveTh);
+            cst.Children.Add(thRow);
+            cfgCard.Child = cst;
+            root.Children.Add(cfgCard);
+
+            // Session CSV Logger
+            var recCard = MakeCard(16);
+            recCard.Margin = new Thickness(0, 0, 0, 12);
+            var rst = new StackPanel();
+            rst.Children.Add(new TextBlock { Text = "Background CSV Session Logger", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+            rst.Children.Add(new TextBlock { Text = "Continuously records CPU, GPU, Temp, RAM, Battery, SSD & Network every poll to D:\\SysPulse\\exports\\", FontSize = 12, Foreground = TextMuted, Margin = new Thickness(0, 0, 0, 10) });
+            var recRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _btnRecord = MakeToolbarBtn("Start Recording", true);
+            _btnRecord.Margin = new Thickness(0, 0, 12, 0);
+            _btnRecord.Click += (s, e) => ToggleRecording();
+            _txtRecStatus = new TextBlock { Text = "Idle", FontSize = 12, Foreground = TextMuted, VerticalAlignment = VerticalAlignment.Center };
+            recRow.Children.Add(_btnRecord);
+            recRow.Children.Add(_txtRecStatus);
+            rst.Children.Add(recRow);
+            recCard.Child = rst;
+            root.Children.Add(recCard);
+
+            // Long-term Health History
+            var histCard = MakeCard(16);
+            var hst = new StackPanel();
+            hst.Children.Add(new TextBlock { Text = "Long-Term Battery & SSD Health Log (history.json)", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+            _historyListHost = new StackPanel();
+            hst.Children.Add(_historyListHost);
+            histCard.Child = hst;
+            root.Children.Add(histCard);
+
+            return root;
+        }
+
+        static StackPanel MakeThresholdInput(string label, string val, out TextBox tb)
+        {
+            var st = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
+            st.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = TextMuted, Margin = new Thickness(0, 0, 0, 4) });
+            tb = new TextBox { Text = val, Width = 80, Height = 26, Background = BgInner, Foreground = TextPrimary, BorderBrush = BorderCard, Padding = new Thickness(6, 3, 6, 3) };
+            st.Children.Add(tb);
+            return st;
+        }
+
+        void ToggleRecording()
+        {
+            if (!_isRecording)
+            {
+                Directory.CreateDirectory(_exportsDir);
+                _recordingPath = System.IO.Path.Combine(_exportsDir, "session-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                File.WriteAllText(_recordingPath, "Timestamp,CPU_Pct,CPU_MHz,GPU_Pct,PeakTemp_C,RAM_Used_GB,BatState,Bat_W,Bat_Pct,SSD_Temp_C,NetDown_Mbps,NetUp_Mbps\r\n", Encoding.UTF8);
+                _recordingCount = 0;
+                _isRecording = true;
+                _btnRecord.Content = "Stop Recording";
+                _txtRecStatus.Text = "Recording to " + _recordingPath;
+                _txtRecStatus.Foreground = AccGreen;
+            }
+            else
+            {
+                _isRecording = false;
+                _btnRecord.Content = "Start Recording";
+                _txtRecStatus.Text = string.Format("Stopped ({0} samples saved to {1})", _recordingCount, _recordingPath);
+                _txtRecStatus.Foreground = TextMuted;
+            }
+        }
+
+        FrameworkElement BuildSummaryTab()
+        {
+            _summaryWrap = new WrapPanel();
+            return _summaryWrap;
+        }
+
+        void ApplySummary(SystemSummary s)
+        {
+            if (s == null) return;
+            _txtTopHardware.Text = string.Format("{0} {1}  •  {2}  •  {3:0.##} GB @ {4} MT/s",
+                s.Manufacturer, string.IsNullOrEmpty(s.Family) ? s.Model : s.Family,
+                s.CpuName.Replace("(R)", "").Replace("(TM)", ""), s.TotalRamGB, s.RamSpeedMTs);
+
+            _ovCpuSub.Text = string.Format("{0} Cores / {1} Threads • Max {2} MHz", s.CpuCores, s.CpuThreads, s.CpuMaxMHz);
+            _ovGpuSub.Text = s.GpuName;
+            _ovMemBadge.Text = s.RamSpeedMTs > 0 ? s.RamSpeedMTs + " MT/s" : "RAM";
+
+            _cpuTitle.Text = s.CpuName;
+            _cpuSub.Text = string.Format("{0} Cores • L2 Cache {1:0} MB • Max {2} MHz", s.CpuCores, s.L2CacheKB / 1024.0, s.CpuMaxMHz);
+
+            _summaryWrap.Children.Clear();
+            AddSummaryCard("System & Firmware", new[]
+            {
+                Tuple.Create("Device", string.Format("{0} {1} ({2})", s.Manufacturer, s.Family, s.Model)),
+                Tuple.Create("Hostname", s.Hostname),
+                Tuple.Create("Motherboard", s.Board),
+                Tuple.Create("BIOS", string.Format("{0} ({1})", s.BiosVersion, s.BiosDate)),
+                Tuple.Create("OS", string.Format("{0} (Build {1})", s.OsName, s.OsBuild)),
+                Tuple.Create("Architecture", s.OsArch)
+            });
+            AddSummaryCard("Processor & Memory", new[]
+            {
+                Tuple.Create("CPU", s.CpuName),
+                Tuple.Create("Caption", s.CpuCaption),
+                Tuple.Create("Cores / Threads", string.Format("{0} / {1}", s.CpuCores, s.CpuThreads)),
+                Tuple.Create("Max Clock", s.CpuMaxMHz + " MHz"),
+                Tuple.Create("L2 Cache", (s.L2CacheKB / 1024.0).ToString("0") + " MB"),
+                Tuple.Create("RAM", string.Format("{0:0.##} GB @ {1} MT/s", s.TotalRamGB, s.RamSpeedMTs))
+            });
+            AddSummaryCard("Graphics & Battery", new[]
+            {
+                Tuple.Create("GPU", s.GpuName),
+                Tuple.Create("GPU Driver", s.GpuDriver),
+                Tuple.Create("Display", s.DisplayMode),
+                Tuple.Create("Battery", s.BatteryName),
+                Tuple.Create("Design / Full Cap", string.Format("{0:0.##} Wh / {1:0.##} Wh", s.BatteryDesignWh, s.BatteryFullWh)),
+                Tuple.Create("Health / Cycles", string.Format("{0:0.#}% • {1} cycles", s.BatteryHealthPct, s.BatteryCycles))
+            });
+
+            var storageRows = new List<Tuple<string, string>>();
+            foreach (var d in s.Drives) storageRows.Add(Tuple.Create("Drive", d));
+            foreach (var v in s.Volumes) storageRows.Add(Tuple.Create(v.Drive + " (" + v.Label + ")", string.Format("{0:0.#} / {1:0.#} GB ({2:0.#}% used)", v.UsedGB, v.SizeGB, v.UsedPct)));
+            foreach (var n in s.Networks) storageRows.Add(Tuple.Create("Network", n));
+            AddSummaryCard("Storage & Network", storageRows.ToArray());
+        }
+
+        void AddSummaryCard(string title, Tuple<string, string>[] rows)
+        {
+            var card = MakeCard(16);
+            card.Width = 460;
+            card.Margin = new Thickness(0, 0, 14, 14);
+            var st = new StackPanel();
+            st.Children.Add(new TextBlock { Text = title, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
+            foreach (var r in rows)
+            {
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var k = new TextBlock { Text = r.Item1, FontSize = 12, Foreground = TextMuted };
+                var v = new TextBlock { Text = r.Item2, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Cascadia Code, Consolas") };
+                Grid.SetColumn(k, 0);
+                Grid.SetColumn(v, 1);
+                row.Children.Add(k);
+                row.Children.Add(v);
+                st.Children.Add(row);
+            }
+            card.Child = st;
+            _summaryWrap.Children.Add(card);
+        }
+
+        async Task RefreshOnceAsync()
+        {
+            if (_paused || _isPolling) return;
+            _isPolling = true;
+            try
+            {
+                bool needPing = _settings.EnablePing && (_activeTab == "Network & Wi-Fi" || _activeTab == "Overview");
+                bool needProcs = (_activeTab == "Processes");
+                var snap = await Task.Run(() => _collector.Poll(needPing, needProcs));
+                _latest = snap;
+                RecordHealthHistoryIfNeeded(snap);
+                RenderSnapshot(snap);
+            }
+            catch { }
+            finally { _isPolling = false; }
+        }
+
+        void RecordSensor(string key, string group, string name, double val, string unit, string colorHex)
+        {
+            if (double.IsNaN(val) || double.IsInfinity(val)) return;
+            SensorStat s;
+            if (!_stats.TryGetValue(key, out s))
+            {
+                if (_stats.Count >= 512) return;
+                s = new SensorStat { Key = key, Group = group, Name = name, Unit = unit, ColorHex = colorHex, Current = val, Min = val, Max = val, Sum = val, Count = 1 };
+                s.Samples.Add(val);
+                _stats[key] = s;
+            }
+            else
+            {
+                s.Current = val;
+                if (val < s.Min) s.Min = val;
+                if (val > s.Max) s.Max = val;
+                s.Sum += val;
+                s.Count++;
+                s.Samples.Add(val);
+                if (s.Samples.Count > 45) s.Samples.RemoveAt(0);
+            }
+        }
+
+        static void PushHist(List<double> list, double val)
+        {
+            list.Add(val);
+            if (list.Count > MaxHist) list.RemoveAt(0);
+        }
+
+        static void SetBarPct(Border bar, double pct)
+        {
+            var parent = bar.Parent as FrameworkElement;
+            if (parent != null && parent.ActualWidth > 0)
+                bar.Width = (parent.ActualWidth * Math.Max(0, Math.Min(100, pct))) / 100.0;
+        }
+
+        void RenderSnapshot(TelemetrySnapshot t)
+        {
+            // Tray & Power Mode
+            _txtPowerModeBadge.Text = t.PowerMode;
+            double ssd0Temp = t.DrivesSmart.Count > 0 && t.DrivesSmart[0].HasSmart ? t.DrivesSmart[0].TempC : 0;
+            if (_trayIcon != null)
+            {
+                string trayTxt = string.Format("SysPulse | CPU {0}% | {1:0.0}°C | {2:0.0}W ({3}%)", t.CpuLoadPct, t.TempMaxC, t.BatWatts, t.BatPct);
+                _trayIcon.Text = trayTxt.Length > 63 ? trayTxt.Substring(0, 63) : trayTxt;
+            }
+
+            if (_miniMode)
+            {
+                _miniCpu.Text = t.CpuLoadPct + "%";
+                _miniTemp.Text = t.TempMaxC.ToString("0.0") + " °C";
+                _miniPower.Text = (t.BatState == "CHARGING" ? "+" : (t.BatState == "DISCHARGING" ? "-" : "")) + t.BatWatts.ToString("0.0") + "W (" + t.BatPct + "%)";
+                _miniSsd.Text = ssd0Temp > 0 ? ssd0Temp.ToString("0.0") + " °C" : "--";
+                return;
+            }
+
+            _liveDot.Fill = AccGreen;
+            _txtLiveStatus.Text = "LIVE • " + t.Timestamp.ToString("HH:mm:ss");
+            _txtUptime.Text = t.Uptime;
+            _txtPollMs.Text = t.PollMs.ToString("0") + " ms";
+
+            PushHist(_histCpu, t.CpuLoadPct);
+            PushHist(_histGpu, t.GpuLoadPct);
+            PushHist(_histTemp, t.TempMaxC);
+            PushHist(_histRam, t.MemUsedPct);
+            PushHist(_histWatts, t.BatWatts);
+            PushHist(_histNetDown, t.NetDownMbps);
+            PushHist(_histNetUp, t.NetUpMbps);
+            if (t.BatState == "CHARGING" && t.BatWatts > 0) _chargeCurve[t.BatPct] = t.BatWatts;
+
+            string cpuGroup = (_collector.Summary != null && !string.IsNullOrEmpty(_collector.Summary.CpuName))
+                ? "CPU (" + _collector.Summary.CpuName.Replace("(R)", "").Replace("(TM)", "").Trim() + ")" : "CPU";
+            string gpuGroup = (_collector.Summary != null && !string.IsNullOrEmpty(_collector.Summary.GpuName))
+                ? "GPU (" + _collector.Summary.GpuName.Replace("(R)", "").Replace("(TM)", "").Trim() + ")" : "GPU";
+
+            RecordSensor("cpu.load", cpuGroup, "Total CPU Utilization", t.CpuLoadPct, "%", "#38BDF8");
+            RecordSensor("cpu.freq", cpuGroup, "Average Clock", t.CpuFreqMHz, "MHz", "#38BDF8");
+            for (int i = 0; i < t.Cores.Count; i++)
+            {
+                RecordSensor("cpu.c" + i + ".load", cpuGroup, "Core #" + i + " Load", t.Cores[i].LoadPct, "%", "#60A5FA");
+                RecordSensor("cpu.c" + i + ".freq", cpuGroup, "Core #" + i + " Clock", t.Cores[i].FreqMHz, "MHz", "#818CF8");
+            }
+            RecordSensor("gpu.load", gpuGroup, "GPU Activity", t.GpuLoadPct, "%", "#A78BFA");
+            RecordSensor("gpu.3d", gpuGroup, "GPU 3D Engine", t.Gpu3DPct, "%", "#A78BFA");
+            RecordSensor("gpu.video", gpuGroup, "GPU Video Engine", t.GpuVideoPct, "%", "#C084FC");
+            RecordSensor("gpu.mem", gpuGroup, "Shared GPU Memory", t.GpuSharedMB, "MB", "#C084FC");
+            RecordSensor("mem.used", "Memory", "Physical Memory Used", t.MemUsedGB, "GB", "#22D3EE");
+            RecordSensor("mem.pct", "Memory", "Memory Load", t.MemUsedPct, "%", "#22D3EE");
+            RecordSensor("mem.commit", "Memory", "Committed Memory", t.MemCommitGB, "GB", "#67E8F9");
+            RecordSensor("tz.max", "Thermal Zones (ACPI)", "Peak Thermal Zone", t.TempMaxC, "°C", "#FBBF24");
+            foreach (var z in t.Thermals)
+                RecordSensor("tz." + z.Name, "Thermal Zones (ACPI)", "Zone " + z.Name, z.TempC, "°C", z.TempC > 65 ? "#F87171" : "#FBBF24");
+            RecordSensor("bat.watts", "Battery & Power", "Battery Charge/Discharge Power", t.BatWatts, "W", "#4ADE80");
+            RecordSensor("bat.volts", "Battery & Power", "Battery Voltage", t.BatVolts, "V", "#4ADE80");
+            RecordSensor("bat.amps", "Battery & Power", "Battery Current (est.)", t.BatAmps, "A", "#4ADE80");
+            RecordSensor("bat.pct", "Battery & Power", "Charge Level", t.BatPct, "%", "#4ADE80");
+            RecordSensor("bat.wh", "Battery & Power", "Remaining Energy", t.BatRemWh, "Wh", "#4ADE80");
+            RecordSensor("disk.read", "Storage & Network", "Disk Read Speed", t.DiskReadMBs, "MB/s", "#38BDF8");
+            RecordSensor("disk.write", "Storage & Network", "Disk Write Speed", t.DiskWriteMBs, "MB/s", "#38BDF8");
+            for (int i = 0; i < t.DrivesSmart.Count; i++)
+            {
+                var d = t.DrivesSmart[i];
+                if (!d.HasSmart) continue;
+                string sg = "SSD (" + d.Model + ")";
+                RecordSensor("ssd" + i + ".health", sg, "Health Remaining", d.HealthPct, "%", d.HealthPct >= 80 ? "#4ADE80" : "#FBBF24");
+                RecordSensor("ssd" + i + ".temp", sg, "Drive Temperature", d.TempC, "°C", d.TempC > 65 ? "#F87171" : "#FBBF24");
+                RecordSensor("ssd" + i + ".written", sg, "Total Data Written", d.DataWrittenGB, "GB", "#38BDF8");
+                RecordSensor("ssd" + i + ".read", sg, "Total Data Read", d.DataReadGB, "GB", "#22D3EE");
+                RecordSensor("ssd" + i + ".hours", sg, "Power-On Hours", d.PowerOnHours, "hrs", "#A78BFA");
+                RecordSensor("ssd" + i + ".spare", sg, "Available Spare", d.AvailableSparePct, "%", "#4ADE80");
+            }
+            RecordSensor("net.down", "Storage & Network", "Network Download", t.NetDownMbps, "Mbps", "#22D3EE");
+            RecordSensor("net.up", "Storage & Network", "Network Upload", t.NetUpMbps, "Mbps", "#22D3EE");
+            if (t.Wifi.Connected && t.Wifi.SignalPct >= 0) RecordSensor("net.sig", "Storage & Network", "Wi-Fi Signal Quality", t.Wifi.SignalPct, "%", "#4ADE80");
+            if (t.PingMs.HasValue) RecordSensor("net.ping", "Storage & Network", "Gateway Ping", t.PingMs.Value, "ms", "#38BDF8");
+
+            // Session Recording
+            if (_isRecording && !string.IsNullOrEmpty(_recordingPath))
+            {
+                try
+                {
+                    string line = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4:0.0},{5:0.00},{6},{7:0.00},{8},{9:0.0},{10:0.00},{11:0.00}\r\n",
+                        SanitizeCsvCell(t.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")), t.CpuLoadPct, t.CpuFreqMHz, t.GpuLoadPct, t.TempMaxC,
+                        t.MemUsedGB, SanitizeCsvCell(t.BatState), t.BatWatts, t.BatPct, ssd0Temp, t.NetDownMbps, t.NetUpMbps);
+                    File.AppendAllText(_recordingPath, line, Encoding.UTF8);
+                    _recordingCount++;
+                    _txtRecStatus.Text = string.Format("Recording ({0} samples) -> {1}", _recordingCount, _recordingPath);
+                }
+                catch { }
+            }
+
+            // Alerts Check
+            CheckAlerts(t, ssd0Temp);
+
+            // Overview KPIs
+            _ovCpuVal.Text = t.CpuLoadPct + "%";
+            _ovCpuBadge.Text = t.CpuFreqMHz + " MHz";
+            SetBarPct(_ovCpuBar, t.CpuLoadPct);
+            _ovGpuVal.Text = t.GpuLoadPct + "%";
+            _ovGpuBadge.Text = t.GpuSharedMB + " MB";
+            SetBarPct(_ovGpuBar, t.GpuLoadPct);
+            _ovMemVal.Text = t.MemUsedPct.ToString("0.0") + "%";
+            _ovMemSub.Text = string.Format("{0:0.##} / {1:0.##} GB ({2:0.##} GB free)", t.MemUsedGB, t.MemTotalGB, t.MemFreeGB);
+            SetBarPct(_ovMemBar, t.MemUsedPct);
+            _ovTempVal.Text = t.TempMaxC.ToString("0.0") + " °C";
+            _ovTempBadge.Text = "Avg " + t.TempAvgC.ToString("0.0") + " °C";
+            _ovTempSub.Text = t.Thermals.Count + " active ACPI zones";
+            SetBarPct(_ovTempBar, t.TempMaxC);
+
+            bool isChg = t.BatState == "CHARGING";
+            bool isDis = t.BatState == "DISCHARGING";
+            string prefix = isChg ? "+" : (isDis ? "-" : "");
+            Brush batBrush = isChg ? AccGreen : (isDis ? AccAmber : AccBlue);
+            _ovBatVal.Text = prefix + t.BatWatts.ToString("0.00") + " W";
+            _ovBatVal.Foreground = batBrush;
+            _ovBatBadge.Text = t.BatState;
+            _ovBatSub.Text = string.Format("{0}% • {1:0.00} V • {2:0.00} A", t.BatPct, t.BatVolts, t.BatAmps);
+            SetBarPct(_ovBatBar, t.BatPct);
+
+            if (_activeTab == "Overview")
+            {
+                _pinnedWrap.Children.Clear();
+                foreach (var key in _settings.PinnedSensors)
+                {
+                    SensorStat st;
+                    if (!_stats.TryGetValue(key, out st)) continue;
+                    var pPill = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 6), Cursor = Cursors.Hand };
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal };
+                    sp.Children.Add(new TextBlock { Text = "★ " + st.Name + ": ", FontSize = 11.5, Foreground = TextMuted });
+                    sp.Children.Add(new TextBlock { Text = FmtSensor(st.Current, st.Unit), FontSize = 11.5, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Foreground = BrushHex(st.ColorHex) });
+                    pPill.Child = sp;
+                    string capKey = st.Key, capName = st.Name;
+                    pPill.MouseLeftButtonUp += (s, e) => OpenSensorDetail(capKey, capName);
+                    _pinnedWrap.Children.Add(pPill);
+                }
+
+                _thermalPills.Children.Clear();
+                foreach (var z in t.Thermals)
+                {
+                    var pill = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 8, 8) };
+                    var p = new StackPanel { Orientation = Orientation.Horizontal };
+                    p.Children.Add(new TextBlock { Text = z.Name + "  ", FontSize = 12, Foreground = TextMuted });
+                    p.Children.Add(new TextBlock { Text = z.TempC.ToString("0.0") + "°C", FontSize = 12, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Foreground = z.TempC > 65 ? AccRed : (z.TempC > 52 ? AccAmber : AccGreen) });
+                    pill.Child = p;
+                    _thermalPills.Children.Add(pill);
+                }
+
+                _ovDiskRead.Text = t.DiskReadMBs.ToString("0.00") + " MB/s";
+                _ovDiskWrite.Text = t.DiskWriteMBs.ToString("0.00") + " MB/s";
+                _ovNetDown.Text = t.NetDownMbps.ToString("0.00") + " Mbps";
+                _ovNetUp.Text = t.NetUpMbps.ToString("0.00") + " Mbps";
+                RedrawCharts();
+            }
+            else if (_activeTab == "All Sensors") RenderSensorList();
+            else if (_activeTab == "CPU & GPU") RenderCpuGpu(t);
+            else if (_activeTab == "Processes") RenderProcesses(t);
+            else if (_activeTab == "Battery & Power") RenderPowerTab(t, isChg, isDis, prefix, batBrush);
+            else if (_activeTab == "Storage & SSD") RenderStorageTab(t);
+            else if (_activeTab == "Network & Wi-Fi") RenderNetworkTab(t);
+            else if (_activeTab == "Alerts & Logs") RenderHistoryList();
+        }
+
+        void CheckAlerts(TelemetrySnapshot t, double ssdTemp)
+        {
+            if (!_settings.EnableAlerts) { _alertBannerBorder.Visibility = Visibility.Collapsed; return; }
+            var msgs = new List<string>();
+            if (t.TempMaxC >= _settings.AlertTempC) msgs.Add(string.Format("High ACPI Temp: {0:0.0}°C (>= {1:0}°C)", t.TempMaxC, _settings.AlertTempC));
+            if (ssdTemp > 0 && ssdTemp >= _settings.AlertSsdTempC) msgs.Add(string.Format("High SSD Temp: {0:0.0}°C (>= {1:0}°C)", ssdTemp, _settings.AlertSsdTempC));
+            if (t.BatState == "CHARGING" && t.BatPct < 80 && t.BatWatts > 0 && t.BatWatts < _settings.AlertMinChargeW)
+                msgs.Add(string.Format("Slow Charging: {0:0.1} W (< {1:0} W)", t.BatWatts, _settings.AlertMinChargeW));
+
+            if (msgs.Count > 0)
+            {
+                string alertText = "⚠ ALERT: " + string.Join("   |   ", msgs);
+                _txtAlertBanner.Text = alertText;
+                _alertBannerBorder.Visibility = Visibility.Visible;
+                if ((DateTime.Now - _lastAlertTime).TotalMinutes >= 2 && _trayIcon != null)
+                {
+                    _lastAlertTime = DateTime.Now;
+                    _trayIcon.ShowBalloonTip(3000, "SysPulse Alert", string.Join("\n", msgs), System.Windows.Forms.ToolTipIcon.Warning);
+                }
+            }
+            else
+            {
+                _alertBannerBorder.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        void RenderCpuGpu(TelemetrySnapshot t)
+        {
+            _cpuBadge.Text = string.Format("Total {0}% • {1} MHz", t.CpuLoadPct, t.CpuFreqMHz);
+            _coresWrap.Children.Clear();
+            for (int i = 0; i < t.Cores.Count; i++)
+            {
+                var c = t.Cores[i];
+                var card = new Border { Width = 215, Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12), Margin = new Thickness(0, 0, 10, 10) };
+                var st = new StackPanel();
+                var top = new Grid();
+                top.Children.Add(new TextBlock { Text = "Core #" + i, FontSize = 12, FontWeight = FontWeights.SemiBold });
+                top.Children.Add(new TextBlock { Text = string.Format("{0} MHz ({1}%)", c.FreqMHz, c.FreqPct), FontSize = 11.5, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Right });
+                st.Children.Add(top);
+                st.Children.Add(new TextBlock { Text = c.LoadPct + "%", FontSize = 20, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 6, 0, 6) });
+                var tr = new Grid { Height = 6, Background = BgWindow };
+                tr.Children.Add(new Border { Background = AccBlue, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(2, (189.0 * c.LoadPct) / 100.0) });
+                st.Children.Add(tr);
+                card.Child = st;
+                _coresWrap.Children.Add(card);
+            }
+            _gpuMemBadge.Text = "Shared: " + t.GpuSharedMB + " MB";
+            _gpuEnginesGrid.Children.Clear();
+            foreach (var eng in new[] { Tuple.Create("3D Engine", t.Gpu3DPct), Tuple.Create("Compute", t.GpuComputePct), Tuple.Create("Video", t.GpuVideoPct), Tuple.Create("Copy", t.GpuCopyPct) })
+            {
+                var card = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12), Margin = new Thickness(0, 0, 10, 0) };
+                var st = new StackPanel();
+                var g = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                g.Children.Add(new TextBlock { Text = eng.Item1, FontSize = 12, FontWeight = FontWeights.SemiBold });
+                g.Children.Add(new TextBlock { Text = eng.Item2 + "%", FontSize = 12, FontFamily = new FontFamily("Cascadia Code, Consolas"), HorizontalAlignment = HorizontalAlignment.Right });
+                st.Children.Add(g);
+                var tr = new Grid { Height = 6, Background = BgWindow };
+                tr.Children.Add(new Border { Background = AccPurple, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(2, eng.Item2 * 1.6) });
+                st.Children.Add(tr);
+                card.Child = st;
+                _gpuEnginesGrid.Children.Add(card);
+            }
+        }
+
+        void UpdateProcSortButtons()
+        {
+            if (_btnGroupProcs != null)
+            {
+                _btnGroupProcs.Content = _groupProcsByApp ? "✓ Grouped by App" : "Individual PIDs";
+                _btnGroupProcs.Background = _groupProcsByApp ? BrushHex("#113823") : BrushHex("#1B253B");
+                _btnGroupProcs.BorderBrush = _groupProcsByApp ? AccGreen : BorderCard;
+                _btnGroupProcs.Foreground = _groupProcsByApp ? AccGreen : TextMuted;
+            }
+            foreach (var kv in _procSortBtns)
+            {
+                bool active = kv.Key == _procSortMode;
+                kv.Value.Content = active ? ("Sort: " + kv.Key + " ▼") : ("Sort: " + kv.Key);
+                kv.Value.Background = active ? BrushHex("#0E4A73") : BrushHex("#1B253B");
+                kv.Value.BorderBrush = active ? AccBlue : BorderCard;
+                kv.Value.BorderThickness = new Thickness(active ? 1.5 : 1);
+                kv.Value.Foreground = active ? BrushHex("#E0F2FE") : TextMuted;
+                kv.Value.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
+            }
+        }
+
+        void RenderProcesses(TelemetrySnapshot t)
+        {
+            UpdateProcSortButtons();
+            _procListHost.Children.Clear();
+
+            var rows = new List<Tuple<string, string, double, double, int>>();
+            if (_groupProcsByApp)
+            {
+                foreach (var g in t.Processes.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    int cnt = g.Count();
+                    string pidCol = cnt > 1 ? (cnt + " procs") : g.First().Pid.ToString();
+                    double cpu = Math.Min(100.0, Math.Round(g.Sum(x => x.CpuPct), 1));
+                    double ram = Math.Round(g.Sum(x => x.RamMB), 1);
+                    int gpu = Math.Min(100, g.Sum(x => x.GpuPct));
+                    rows.Add(Tuple.Create(g.Key, pidCol, cpu, ram, gpu));
+                }
+            }
+            else
+            {
+                foreach (var p in t.Processes)
+                    rows.Add(Tuple.Create(p.Name, p.Pid.ToString(), p.CpuPct, p.RamMB, p.GpuPct));
+            }
+
+            IEnumerable<Tuple<string, string, double, double, int>> sorted = rows;
+            if (_procSortMode == "RAM") sorted = sorted.OrderByDescending(r => r.Item4);
+            else if (_procSortMode == "GPU") sorted = sorted.OrderByDescending(r => r.Item5).ThenByDescending(r => r.Item3);
+            else sorted = sorted.OrderByDescending(r => r.Item3).ThenByDescending(r => r.Item4);
+
+            var hdr = MakeProcGrid();
+            hdr.Children.Add(MakeCell("PROCESS", 0, TextMuted, true));
+            hdr.Children.Add(MakeCell(_groupProcsByApp ? "PID / PROCS" : "PID", 1, TextMuted, true));
+            hdr.Children.Add(MakeCell(_procSortMode == "CPU" ? "CPU % ▼" : "CPU %", 2, _procSortMode == "CPU" ? AccBlue : TextMuted, true));
+            hdr.Children.Add(MakeCell(_procSortMode == "RAM" ? "RAM ▼" : "RAM", 3, _procSortMode == "RAM" ? AccBlue : TextMuted, true));
+            hdr.Children.Add(MakeCell(_procSortMode == "GPU" ? "GPU % ▼" : "GPU %", 4, _procSortMode == "GPU" ? AccBlue : TextMuted, true));
+            _procListHost.Children.Add(new Border { BorderBrush = BorderCard, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(6, 4, 6, 6), Child = hdr });
+
+            foreach (var r in sorted.Take(18))
+            {
+                var row = MakeProcGrid();
+                row.Children.Add(MakeCell(r.Item1, 0, TextPrimary));
+                row.Children.Add(MakeCell(r.Item2, 1, TextMuted));
+                row.Children.Add(MakeCell(r.Item3.ToString("0.0") + "%", 2, r.Item3 > 15 ? AccAmber : AccBlue, true));
+                row.Children.Add(MakeCell(r.Item4.ToString("0.0") + " MB", 3, AccCyan));
+                row.Children.Add(MakeCell(r.Item5 + "%", 4, r.Item5 > 0 ? AccPurple : TextMuted));
+                _procListHost.Children.Add(new Border { BorderBrush = BrushHex("#1B2438"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(6, 5, 6, 5), Child = row });
+            }
+        }
+
+        static Grid MakeProcGrid()
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            return g;
+        }
+
+        void RenderPowerTab(TelemetrySnapshot t, bool isChg, bool isDis, string prefix, Brush batBrush)
+        {
+            _pwLabel.Text = isChg ? "NET CHARGING POWER" : (isDis ? "BATTERY DISCHARGE POWER" : "BATTERY POWER");
+            _pwWatts.Text = prefix + t.BatWatts.ToString("0.00") + " W";
+            _pwWatts.Foreground = batBrush;
+            _pwSub.Text = isChg ? "Net power entering battery via USB-C/AC (total wall draw is higher)" : (isDis ? "Total power drawn from battery" : "AC connected — battery idle or charge limit reached");
+            _pwPct.Text = t.BatPct + "%";
+            _pwEta.Text = isChg ? "Full in ~" + FormatHours(t.BatEtaHours) : (isDis ? "Rem ~" + FormatHours(t.BatEtaHours) : "AC Power");
+            _pwVolts.Text = t.BatVolts.ToString("0.00") + " V";
+            _pwAmps.Text = t.BatAmps.ToString("0.00") + " A";
+            _pwEnergy.Text = string.Format("{0:0.00} / {1:0.00} Wh", t.BatRemWh, t.BatFullWh);
+            if (_collector.Summary != null)
+                _pwHealth.Text = string.Format("{0:0.#}% • {1} cycles", _collector.Summary.BatteryHealthPct, _collector.Summary.BatteryCycles);
+            SensorStat bsStat;
+            if (_stats.TryGetValue("bat.watts", out bsStat))
+                _pwPeakAvg.Text = string.Format("Peak: {0:0.00} W  •  Avg: {1:0.00} W", bsStat.Max, bsStat.Average);
+            RedrawCharts();
+        }
+
+        void RenderStorageTab(TelemetrySnapshot t)
+        {
+            _storageHost.Children.Clear();
+            foreach (var d in t.DrivesSmart)
+            {
+                var hero = MakeCard(18);
+                hero.Margin = new Thickness(0, 0, 0, 12);
+                var hg = new Grid();
+                var left = new StackPanel();
+                left.Children.Add(new TextBlock { Text = "PHYSICAL DRIVE  •  " + d.InterfaceType, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = TextMuted });
+                left.Children.Add(new TextBlock { Text = d.Model, FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 4) });
+                left.Children.Add(new TextBlock { Text = string.Format("{0:0.0} GB  •  Status: {1}", d.SizeGB, d.HealthStatus), FontSize = 12, Foreground = TextMuted });
+                hg.Children.Add(left);
+
+                var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                if (d.HasSmart)
+                {
+                    Brush hCol = d.HealthPct >= 80 ? AccGreen : (d.HealthPct >= 50 ? AccAmber : AccRed);
+                    right.Children.Add(new TextBlock { Text = d.HealthPct + "% Health", FontSize = 28, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Foreground = hCol, HorizontalAlignment = HorizontalAlignment.Right });
+                    right.Children.Add(new TextBlock { Text = string.Format("Temp: {0:0.0} °C  •  Wear Used: {1}%", d.TempC, d.PercentageUsed), FontSize = 12, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Right });
+                }
+                else
+                {
+                    right.Children.Add(new TextBlock { Text = d.HealthStatus, FontSize = 24, FontWeight = FontWeights.Bold, Foreground = AccGreen, HorizontalAlignment = HorizontalAlignment.Right });
+                }
+                hg.Children.Add(right);
+                hero.Child = hg;
+                _storageHost.Children.Add(hero);
+
+                if (d.HasSmart)
+                {
+                    var grid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, -10, 12) };
+                    TextBlock tbW, tbR, tbH, tbC;
+                    grid.Children.Add(MakePowerBox("TOTAL DATA WRITTEN", out tbW));
+                    grid.Children.Add(MakePowerBox("TOTAL DATA READ", out tbR));
+                    grid.Children.Add(MakePowerBox("POWER-ON TIME", out tbH));
+                    grid.Children.Add(MakePowerBox("SPARE & CYCLES", out tbC));
+                    tbW.Text = string.Format("{0:0.0} GB ({1:0.00} TB)", d.DataWrittenGB, d.DataWrittenGB / 1000.0);
+                    tbW.Foreground = AccBlue;
+                    tbR.Text = string.Format("{0:0.0} GB ({1:0.00} TB)", d.DataReadGB, d.DataReadGB / 1000.0);
+                    tbR.Foreground = AccCyan;
+                    tbH.Text = string.Format("{0:N0} hrs (~{1:0} d)", d.PowerOnHours, d.PowerOnHours / 24.0);
+                    tbC.Text = string.Format("{0}% spare • {1} cycles", d.AvailableSparePct, d.PowerCycles);
+                    _storageHost.Children.Add(grid);
+
+                    var diagCard = MakeCard(14);
+                    diagCard.Margin = new Thickness(0, 0, 0, 12);
+                    var dg = new UniformGrid { Columns = 4 };
+                    TextBlock t1, t2, t3, t4;
+                    dg.Children.Add(MakeIoBox("Live Read Speed", out t1));
+                    dg.Children.Add(MakeIoBox("Live Write Speed", out t2));
+                    dg.Children.Add(MakeIoBox("Unsafe Shutdowns", out t3));
+                    dg.Children.Add(MakeIoBox("Media Integrity Errors", out t4));
+                    t1.Text = t.DiskReadMBs.ToString("0.00") + " MB/s";
+                    t2.Text = t.DiskWriteMBs.ToString("0.00") + " MB/s";
+                    t3.Text = d.UnsafeShutdowns.ToString();
+                    t4.Text = d.MediaErrors.ToString();
+                    t4.Foreground = d.MediaErrors == 0 ? AccGreen : AccRed;
+                    diagCard.Child = dg;
+                    _storageHost.Children.Add(diagCard);
+                }
+            }
+
+            if (_collector.Summary != null && _collector.Summary.Volumes.Count > 0)
+            {
+                var volCard = MakeCard(16);
+                var vst = new StackPanel();
+                vst.Children.Add(new TextBlock { Text = "Mounted Volumes", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
+                var vwrap = new WrapPanel();
+                foreach (var v in _collector.Summary.Volumes)
+                {
+                    var card = new Border { Width = 280, Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12), Margin = new Thickness(0, 0, 10, 10) };
+                    var st = new StackPanel();
+                    var top = new Grid();
+                    top.Children.Add(new TextBlock { Text = v.Drive + (string.IsNullOrEmpty(v.Label) ? "" : " (" + v.Label + ")"), FontSize = 13, FontWeight = FontWeights.SemiBold });
+                    top.Children.Add(new TextBlock { Text = v.FileSystem, FontSize = 11.5, Foreground = TextMuted, HorizontalAlignment = HorizontalAlignment.Right });
+                    st.Children.Add(top);
+                    st.Children.Add(new TextBlock { Text = string.Format("{0:0.#} / {1:0.#} GB ({2:0.#}%)", v.UsedGB, v.SizeGB, v.UsedPct), FontSize = 14, FontWeight = FontWeights.Bold, FontFamily = new FontFamily("Cascadia Code, Consolas"), Margin = new Thickness(0, 6, 0, 6) });
+                    var tr = new Grid { Height = 6, Background = BgWindow };
+                    tr.Children.Add(new Border { Background = v.UsedPct > 85 ? AccAmber : AccBlue, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(2, (254.0 * v.UsedPct) / 100.0) });
+                    st.Children.Add(tr);
+                    st.Children.Add(new TextBlock { Text = string.Format("Free: {0:0.#} GB", v.FreeGB), FontSize = 11.5, Foreground = TextMuted, Margin = new Thickness(0, 6, 0, 0) });
+                    card.Child = st;
+                    vwrap.Children.Add(card);
+                }
+                vst.Children.Add(vwrap);
+                volCard.Child = vst;
+                _storageHost.Children.Add(volCard);
+            }
+        }
+
+        void RenderNetworkTab(TelemetrySnapshot t)
+        {
+            _wfSsid.Text = t.Wifi.Connected ? t.Wifi.Ssid : "Disconnected / Ethernet";
+            _wfBand.Text = t.Wifi.Connected
+                ? (t.Wifi.Channel > 0 ? string.Format("{0} (Ch {1}) • {2}", t.Wifi.Band, t.Wifi.Channel, t.Wifi.Radio) : string.Format("{0} • {1}", t.Wifi.Band, t.Wifi.Radio))
+                : "--";
+            _wfLink.Text = t.Wifi.Connected ? string.Format("{0:0.0} / {1:0.0} Mbps", t.Wifi.RxMbps, t.Wifi.TxMbps) : "--";
+            if (!t.Wifi.Connected)
+            {
+                _wfSignal.Text = "--";
+                _wfSignal.Foreground = TextMuted;
+            }
+            else if (t.Wifi.SignalPct < 0)
+            {
+                _wfSignal.Text = "Hidden (Loc Off)";
+                _wfSignal.Foreground = AccAmber;
+            }
+            else
+            {
+                _wfSignal.Text = t.Wifi.SignalPct + "%";
+                _wfSignal.Foreground = t.Wifi.SignalPct >= 70 ? AccGreen : AccAmber;
+            }
+            _wfIp.Text = string.Format("{0} (GW: {1})", t.LocalIp, t.GatewayIp);
+            _wfPing.Text = t.PingMs.HasValue ? t.PingMs.Value + " ms" : "--";
+            _wfDown.Text = t.NetDownMbps.ToString("0.00") + " Mbps";
+            _wfUp.Text = t.NetUpMbps.ToString("0.00") + " Mbps";
+            RedrawCharts();
+        }
+
+        void RenderHistoryList()
+        {
+            _historyListHost.Children.Clear();
+            foreach (var h in _healthHistory.AsEnumerable().Reverse().Take(20))
+            {
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.Children.Add(MakeCell(h.Timestamp, 0, TextMuted));
+                row.Children.Add(MakeCell(string.Format("Bat: {0:0.0}% ({1:0.##} Wh, {2} cyc)", h.BatteryHealthPct, h.BatteryFullWh, h.BatteryCycles), 1, AccGreen));
+                row.Children.Add(MakeCell(string.Format("SSD: {0}% • W:{1:0.0}GB R:{2:0.0}GB ({3}h)", h.SsdHealthPct, h.SsdWrittenGB, h.SsdReadGB, h.SsdPowerOnHours), 2, AccBlue));
+                _historyListHost.Children.Add(new Border { BorderBrush = BrushHex("#1B2438"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 4, 4, 4), Child = row });
+            }
+        }
+
+        static string FormatHours(double? hours)
+        {
+            if (!hours.HasValue || hours.Value <= 0 || double.IsNaN(hours.Value) || double.IsInfinity(hours.Value) || hours.Value > 48) return "--";
+            int totalMin = (int)Math.Round(hours.Value * 60.0);
+            int h = totalMin / 60, m = totalMin % 60;
+            return h > 0 ? string.Format("{0}h {1}m", h, m) : (m + "m");
+        }
+
+        void RedrawCharts()
+        {
+            if (_activeTab == "Overview")
+            {
+                DrawChart(_chartCompute, new[] { Tuple.Create(_histCpu, AccBlue), Tuple.Create(_histGpu, AccPurple), Tuple.Create(_histTemp, AccAmber) }, 100);
+                DrawChart(_chartPowerMem, new[] { Tuple.Create(_histWatts, AccGreen), Tuple.Create(_histRam, AccCyan) }, 100);
+            }
+            else if (_activeTab == "Battery & Power")
+            {
+                DrawChart(_chartBattery, new[] { Tuple.Create(_histWatts, AccGreen) }, null);
+                DrawChargeCurveChart(_chartChargeCurve);
+            }
+            else if (_activeTab == "Network & Wi-Fi")
+            {
+                DrawChart(_chartNetwork, new[] { Tuple.Create(_histNetDown, AccCyan), Tuple.Create(_histNetUp, AccPurple) }, null);
+            }
+        }
+
+        void DrawChargeCurveChart(Canvas canvas)
+        {
+            canvas.Children.Clear();
+            double w = canvas.ActualWidth, h = canvas.ActualHeight;
+            if (w < 20 || h < 20) return;
+            if (_chargeCurve.Count < 2)
+            {
+                var msg = new TextBlock { Text = "Plug in charger to plot % vs Watts curve...", FontSize = 11.5, Foreground = TextMuted };
+                Canvas.SetLeft(msg, 12); Canvas.SetTop(msg, h / 2 - 8);
+                canvas.Children.Add(msg);
+                return;
+            }
+            double maxY = Math.Max(20.0, Math.Ceiling(_chargeCurve.Values.Max() / 10.0) * 10.0);
+            var pl = new Polyline { Stroke = AccGreen, StrokeThickness = 2.4 };
+            var pts = new PointCollection();
+            foreach (var kv in _chargeCurve)
+            {
+                double x = 8 + (kv.Key / 100.0) * (w - 16);
+                double y = h - 12 - Math.Min(1.0, kv.Value / maxY) * (h - 24);
+                pts.Add(new Point(x, y));
+            }
+            pl.Points = pts;
+            canvas.Children.Add(pl);
+        }
+
+        static void DrawChart(Canvas canvas, Tuple<List<double>, Brush>[] series, double? fixedMax)
+        {
+            canvas.Children.Clear();
+            double w = canvas.ActualWidth, h = canvas.ActualHeight;
+            if (w < 20 || h < 20) return;
+
+            double maxY = fixedMax.HasValue ? fixedMax.Value : 10.0;
+            if (!fixedMax.HasValue)
+            {
+                foreach (var s in series) if (s.Item1.Count > 0) maxY = Math.Max(maxY, s.Item1.Max());
+                maxY = Math.Ceiling(maxY / 10.0) * 10.0;
+            }
+
+            foreach (double frac in new[] { 0.25, 0.5, 0.75, 1.0 })
+            {
+                double y = h - 10 - frac * (h - 20);
+                canvas.Children.Add(new Line { X1 = 0, X2 = w, Y1 = y, Y2 = y, Stroke = BrushHex("#1E293B"), StrokeThickness = 1 });
+                var lbl = new TextBlock { Text = Math.Round(maxY * frac).ToString("0"), FontSize = 10, Foreground = BrushHex("#64748B"), FontFamily = FontMono };
+                Canvas.SetLeft(lbl, 6); Canvas.SetTop(lbl, y - 13);
+                canvas.Children.Add(lbl);
+            }
+
+            foreach (var s in series)
+            {
+                if (s.Item1.Count < 2) continue;
+                var pl = new Polyline { Stroke = s.Item2, StrokeThickness = 2.1, StrokeLineJoin = PenLineJoin.Round };
+                var pts = new PointCollection();
+                for (int i = 0; i < s.Item1.Count; i++)
+                {
+                    double x = 6 + (i / (double)(MaxHist - 1)) * (w - 12);
+                    double norm = Math.Max(0, Math.Min(1, s.Item1[i] / maxY));
+                    double y = h - 10 - norm * (h - 20);
+                    pts.Add(new Point(x, y));
+                }
+                pl.Points = pts;
+                canvas.Children.Add(pl);
+            }
+        }
+
+        static Grid MakeSensorRowGrid(bool isHeader = false)
+        {
+            var g = new Grid { Margin = new Thickness(0, isHeader ? 0 : 4, 0, isHeader ? 0 : 4) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            return g;
+        }
+
+        static TextBlock MakeCell(string text, int col, Brush fg, bool bold = false)
+        {
+            var tb = new TextBlock
+            {
+                Text = text, Foreground = fg, FontSize = bold ? 11 : 12.5,
+                FontWeight = bold ? FontWeights.Bold : FontWeights.Normal,
+                FontFamily = col <= 1 ? FontUi : FontMono,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(tb, col);
+            return tb;
+        }
+
+        readonly Dictionary<string, SensorDetailWindow> _openDetails = new Dictionary<string, SensorDetailWindow>();
+
+        void OpenSensorDetail(string key, string name)
+        {
+            SensorDetailWindow existing;
+            if (_openDetails.TryGetValue(key, out existing) && existing.IsLoaded)
+            {
+                existing.Activate();
+                return;
+            }
+            var win = new SensorDetailWindow(key, name, () => _stats);
+            win.Owner = this;
+            win.Closed += (s, e) => _openDetails.Remove(key);
+            _openDetails[key] = win;
+            win.Show();
+        }
+
+        void RenderSensorList()
+        {
+            _sensorsListHost.Children.Clear();
+            string filter = (_txtSensorSearch.Text ?? "").Trim().ToLowerInvariant();
+            var groups = _stats.Values
+                .Where(s => string.IsNullOrEmpty(filter) || s.Name.ToLowerInvariant().Contains(filter) || s.Group.ToLowerInvariant().Contains(filter))
+                .GroupBy(s => s.Group);
+
+            foreach (var grp in groups)
+            {
+                var grpBar = new Border { Background = BrushHex("#1B253B"), CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 8, 0, 4) };
+                grpBar.Child = new TextBlock { Text = grp.Key.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = AccBlue };
+                _sensorsListHost.Children.Add(grpBar);
+
+                foreach (var s in grp)
+                {
+                    var row = MakeSensorRowGrid();
+                    bool pinned = _settings.PinnedSensors.Contains(s.Key);
+                    var pinBtn = new Button
+                    {
+                        Content = pinned ? "★" : "☆", Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                        Foreground = pinned ? AccAmber : TextMuted, FontSize = 13, Cursor = Cursors.Hand, Padding = new Thickness(0)
+                    };
+                    string capKey = s.Key, capName = s.Name;
+                    pinBtn.Click += (bs, be) =>
+                    {
+                        if (_settings.PinnedSensors.Contains(capKey)) _settings.PinnedSensors.Remove(capKey);
+                        else _settings.PinnedSensors.Add(capKey);
+                        SaveSettings();
+                        RenderSensorList();
+                    };
+                    Grid.SetColumn(pinBtn, 0);
+                    row.Children.Add(pinBtn);
+
+                    var nameCell = MakeCell(s.Name, 1, TextPrimary);
+                    nameCell.Cursor = Cursors.Hand;
+                    nameCell.ToolTip = "Click to open live graph";
+                    nameCell.MouseLeftButtonUp += (ns, ne) => OpenSensorDetail(capKey, capName);
+                    row.Children.Add(nameCell);
+
+                    row.Children.Add(MakeCell(FmtSensor(s.Current, s.Unit), 2, BrushHex(s.ColorHex), true));
+                    row.Children.Add(MakeCell(FmtSensor(s.Min, s.Unit), 3, TextMuted));
+                    row.Children.Add(MakeCell(FmtSensor(s.Max, s.Unit), 4, TextMuted));
+                    row.Children.Add(MakeCell(FmtSensor(s.Average, s.Unit), 5, TextMuted));
+
+                    var spark = new Canvas { Width = 86, Height = 20, VerticalAlignment = VerticalAlignment.Center };
+                    if (s.Samples.Count >= 2)
+                    {
+                        double min = s.Samples.Min(), max = s.Samples.Max();
+                        if (Math.Abs(max - min) < 0.0001) max = min + 1;
+                        var pl = new Polyline { Stroke = BrushHex(s.ColorHex), StrokeThickness = 1.6 };
+                        var pts = new PointCollection();
+                        for (int i = 0; i < s.Samples.Count; i++)
+                        {
+                            double x = (i / (double)(s.Samples.Count - 1)) * 84.0;
+                            double y = 18.0 - ((s.Samples[i] - min) / (max - min)) * 16.0;
+                            pts.Add(new Point(x, y));
+                        }
+                        pl.Points = pts;
+                        spark.Children.Add(pl);
+                    }
+                    Grid.SetColumn(spark, 6);
+                    row.Children.Add(spark);
+                    _sensorsListHost.Children.Add(new Border { BorderBrush = BrushHex("#1B2438"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 3, 4, 3), Child = row });
+                }
+            }
+        }
+
+        public static string FmtSensor(double v, string unit)
+        {
+            return (Math.Abs(v - Math.Round(v)) < 0.001 ? v.ToString("0") : v.ToString("0.00")) + " " + unit;
+        }
+
+        void ShowToast(string msg)
+        {
+            _txtToast.Text = msg;
+            _txtToast.Visibility = Visibility.Visible;
+        }
+
+        static string SanitizeCsvCell(string val)
+        {
+            if (string.IsNullOrEmpty(val)) return "\"\"";
+            string clean = val.Replace("\r", " ").Replace("\n", " ").Replace("\"", "\"\"");
+            char c = clean[0];
+            if (c == '=' || c == '+' || c == '-' || c == '@' || c == '\t')
+                clean = "'" + clean;
+            return "\"" + clean + "\"";
+        }
+
+        static string H(object val)
+        {
+            return WebUtility.HtmlEncode(val == null ? "" : val.ToString());
+        }
+
+        void ExportCsvToDDrive()
+        {
+            try
+            {
+                Directory.CreateDirectory(_exportsDir);
+                string fullPath = System.IO.Path.Combine(_exportsDir, "syspulse-sensors-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                var sb = new StringBuilder();
+                sb.AppendLine("Group,Sensor,Unit,Current,Minimum,Maximum,Average");
+                foreach (var s in _stats.Values)
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3:0.###},{4:0.###},{5:0.###},{6:0.###}",
+                        SanitizeCsvCell(s.Group), SanitizeCsvCell(s.Name), SanitizeCsvCell(s.Unit), s.Current, s.Min, s.Max, s.Average));
+                File.WriteAllText(fullPath, sb.ToString(), Encoding.UTF8);
+                ShowToast("Saved CSV: " + fullPath);
+            }
+            catch (Exception ex) { ShowToast("Export failed: " + ex.Message); }
+        }
+
+        void ExportHealthReport()
+        {
+            try
+            {
+                Directory.CreateDirectory(_exportsDir);
+                string fullPath = System.IO.Path.Combine(_exportsDir, "syspulse-health-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".html");
+                var s = _collector.Summary;
+                var t = _latest;
+                var d = (t != null && t.DrivesSmart.Count > 0) ? t.DrivesSmart[0] : null;
+                string html = string.Format(@"<!DOCTYPE html><html><head><meta charset='utf-8'>
+<meta http-equiv='Content-Security-Policy' content=""default-src 'none'; style-src 'unsafe-inline';"">
+<title>SysPulse Health Report</title>
+<style>body{{font-family:Segoe UI,sans-serif;background:#0b0f19;color:#f8fafc;padding:32px;max-width:860px;margin:auto}}
+.card{{background:#131b2e;border:1px solid #24314d;border-radius:12px;padding:18px;margin-bottom:16px}}
+h1{{margin:0 0 6px}} h2{{margin:0 0 10px;font-size:16px;color:#38bdf8}}
+.row{{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #1e293b}}</style></head><body>
+<h1>SysPulse System Health Report</h1><p style='color:#94a3b8'>Generated {0} • Build {1}</p>
+<div class='card'><h2>System</h2>
+<div class='row'><span>Device</span><span>{2} {3} ({4})</span></div>
+<div class='row'><span>CPU</span><span>{5} ({6} Cores)</span></div>
+<div class='row'><span>Memory</span><span>{7} GB @ {8} MT/s</span></div>
+<div class='row'><span>GPU</span><span>{9}</span></div></div>
+<div class='card'><h2>Battery Health</h2>
+<div class='row'><span>Model</span><span>{10}</span></div>
+<div class='row'><span>Health / Cycles</span><span>{11}% • {12} cycles</span></div>
+<div class='row'><span>Design / Full Capacity</span><span>{13} Wh / {14} Wh</span></div></div>
+<div class='card'><h2>SSD & Storage</h2>
+<div class='row'><span>Drive</span><span>{15}</span></div>
+<div class='row'><span>Health / Temp</span><span>{16}% • {17} °C</span></div>
+<div class='row'><span>Data Written / Read</span><span>{18} GB / {19} GB</span></div>
+<div class='row'><span>Power-On Hours / Cycles</span><span>{20} hrs • {21} cycles</span></div></div></body></html>",
+                    H(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")), H(RuntimeInformation.ProcessArchitecture),
+                    H(s != null ? s.Manufacturer : ""), H(s != null ? s.Family : ""), H(s != null ? s.Model : ""),
+                    H(s != null ? s.CpuName : ""), s != null ? s.CpuCores : 0,
+                    s != null ? s.TotalRamGB : 0, s != null ? s.RamSpeedMTs : 0, H(s != null ? s.GpuName : ""),
+                    H(s != null ? s.BatteryName : ""), s != null ? s.BatteryHealthPct : 0, s != null ? s.BatteryCycles : 0,
+                    s != null ? s.BatteryDesignWh : 0, s != null ? s.BatteryFullWh : 0,
+                    H(d != null ? d.Model : "N/A"), d != null ? d.HealthPct : 0, d != null ? d.TempC : 0,
+                    d != null ? d.DataWrittenGB : 0, d != null ? d.DataReadGB : 0,
+                    d != null ? d.PowerOnHours : 0, d != null ? d.PowerCycles : 0);
+                File.WriteAllText(fullPath, html, Encoding.UTF8);
+                ShowToast("Saved Health Report: " + fullPath);
+            }
+            catch (Exception ex) { ShowToast("Report failed: " + ex.Message); }
+        }
+    }
+    #endregion
+
+    public static class Program
+    {
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args != null && args.Contains("--headless-test"))
+            {
+                var c = new TelemetryCollector();
+                var sum = c.LoadSummary();
+                var snap = c.Poll(true, true);
+                string ssdInfo = snap.DrivesSmart.Count > 0 && snap.DrivesSmart[0].HasSmart
+                    ? string.Format("{0}%:{1:0.0}C:W={2:0.0}GB:R={3:0.0}GB", snap.DrivesSmart[0].HealthPct, snap.DrivesSmart[0].TempC, snap.DrivesSmart[0].DataWrittenGB, snap.DrivesSmart[0].DataReadGB)
+                    : "none";
+                Console.WriteLine(string.Format("HEADLESS_OK|Model={0}|PowerMode={1}|Wifi={2}({3})|Ping={4}ms|Procs={5}|MaxTempC={6}|Bat={7}:{8}W:{9}%|SSD={10}",
+                    sum.Family, snap.PowerMode, snap.Wifi.Ssid, snap.Wifi.Band, snap.PingMs.HasValue ? snap.PingMs.Value.ToString() : "none",
+                    snap.Processes.Count, snap.TempMaxC, snap.BatState, snap.BatWatts, snap.BatPct, ssdInfo));
+                return 0;
+            }
+
+            var app = new Application();
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+            app.Run(new SysPulseWindow());
+            return 0;
+        }
+    }
+}

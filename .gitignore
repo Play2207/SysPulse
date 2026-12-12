@@ -1,0 +1,15 @@
+# Compiled binaries & build outputs (publish via GitHub Releases)
+*.exe
+*.pdb
+dist/
+
+# User runtime data, settings, history & exported logs
+data/
+exports/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.user
+*.suo
+.vs/
