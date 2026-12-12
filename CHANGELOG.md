@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0 — 2026-12-12
+
+### Added
+- **Multi-GPU & Dedicated GPU Optimization:**
+  - Enumerates all physical GPUs via **DXGI (`IDXGIFactory1`)** with true 64-bit Dedicated VRAM capacities (supports 8 GB, 16 GB, 24 GB+ GPUs without 32-bit WMI 4 GB overflow) and filters out software renderers (`Microsoft Basic Render Driver`).
+  - Matches `\GPU Engine(*)` and `\GPU Adapter Memory(*)\Dedicated Usage` + `Shared Usage` **per GPU LUID**, separating **Dedicated GPU** vs **Integrated GPU** in the `CPU & GPU` tab and `All Sensors`.
+  - Safe optional **NVIDIA NVML (`nvml.dll`)** integration loaded strictly from `System32` / `NVSMI` (no DLL hijacking): displays live **GPU Core Temperature (°C)**, **Core & VRAM Clocks (MHz)**, **Fan Speed (%)**, **GPU Power Draw / Limit (W)**, and exact **Dedicated VRAM Used/Total**.
+- **Desktop PC Support:** Automatically adapts Overview KPI #5 (`Dedicated VRAM` or `Desktop AC Power`) and the `Battery & Power` view on desktops with no system battery.
+
 ## v1.0.0 — 2026-12-12
 
 ### Added

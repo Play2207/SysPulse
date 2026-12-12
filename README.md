@@ -10,7 +10,8 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 
 - **Overview Dashboard:** Live KPI cards (CPU, GPU, Memory, Peak ACPI Thermal, Battery Power), dual multi-series live charts, pinned favorite sensors, active thermal zone pills, and Disk/Network I/O.
 - **All Sensors (HWiNFO View):** Searchable sensor table tracking **Current / Minimum / Maximum / Session Average** with inline sparklines, **Pin to Overview (`★`)**, click-any-sensor **live graph window**, **Reset Min/Max**, and **Export CSV**.
-- **CPU & GPU:** Per-core live utilization and clock speed (`MHz`), plus GPU engine breakdown (`3D`, `Compute`, `Video`, `Copy`) and shared GPU memory.
+- **CPU & GPU (Multi-GPU + dGPU Ready):** Per-core live utilization and clock speed (`MHz`), plus **multi-GPU** detection via **DXGI** (true 64-bit VRAM size & per-LUID engine breakdown `3D`, `Compute`, `Video`, `Copy`, Dedicated VRAM vs Shared memory) and safe **NVIDIA NVML (`nvml.dll`)** live sensors (Core Temp, Core/VRAM MHz, Fan %, Power Draw W).
+- **Desktop & Laptop Adaptive:** Automatically adapts Overview and Power views on desktop PCs with no system battery.
 - **Processes:** Live top resource consumers sortable by **CPU %**, **Private RAM**, and **GPU %**.
 - **Battery & Power:** Queries **`IOCTL_BATTERY_QUERY_STATUS`** directly (updates live without needing HWiNFO or third-party tools running) — displays net charging/discharging power (`W`), voltage (`V`), estimated current (`A`), remaining/full capacity (`Wh`), battery health & cycle count, ETA, and a live **Charging Curve (`%` vs. `W`)**.
 - **Storage & SSD (NVMe SMART):** Reads NVMe SMART Health Log (`0x02`) directly via `IOCTL_STORAGE_QUERY_PROPERTY` without admin rights — shows **SSD Health %**, **Drive Temperature (`°C`)**, **Total Data Written / Read (`GB` & `TB`)**, **Power-On Hours**, **Power Cycles**, **Available Spare %**, **Unsafe Shutdowns**, **Media Errors**, and mounted volume usage bars.
@@ -40,7 +41,7 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 SysPulse compiles using the `.NET Framework 4.x` C# compiler (`csc.exe`) included with Windows 10 and Windows 11 — no Visual Studio or NuGet packages required.
 
 ```bat
-git clone https://github.com/Play2207/SysPulse.git
+git clone https://github.com/<your-username>/SysPulse.git
 cd SysPulse
 src\build.bat
 ```
