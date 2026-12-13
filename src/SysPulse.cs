@@ -607,6 +607,151 @@ namespace SysPulseApp
             return list;
         }
 
+        [ComImport, Guid("78ee5945-c36e-4b13-a669-005dd11c0f06"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDXCoreAdapterFactory
+        {
+            [PreserveSig] int CreateAdapterList(uint numAttributes, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] Guid[] filterAttributes, ref Guid riid, out IDXCoreAdapterList ppvAdapterList);
+        }
+
+        [ComImport, Guid("526c7776-40e9-459b-b711-f32ad76dfc28"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDXCoreAdapterList
+        {
+            [PreserveSig] int GetAdapter(uint index, ref Guid riid, out IDXCoreAdapter ppvAdapter);
+            [PreserveSig] uint GetAdapterCount();
+            [PreserveSig] [return: MarshalAs(UnmanagedType.Bool)] bool IsStale();
+            [PreserveSig] int GetFactory(ref Guid riid, out IntPtr ppvFactory);
+            [PreserveSig] int Sort(uint numPreferences, IntPtr preferences);
+            [PreserveSig] [return: MarshalAs(UnmanagedType.Bool)] bool IsAdapterPreferenceSupported(uint preference);
+        }
+
+        [ComImport, Guid("f0db4c7f-fe5a-42a2-bd62-f2a6cf6fc83e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDXCoreAdapter
+        {
+            [PreserveSig] [return: MarshalAs(UnmanagedType.Bool)] bool IsValid();
+            [PreserveSig] [return: MarshalAs(UnmanagedType.Bool)] bool IsAttributeSupported(ref Guid attributeGUID);
+            [PreserveSig] [return: MarshalAs(UnmanagedType.Bool)] bool IsPropertySupported(uint property);
+            [PreserveSig] int GetProperty(uint property, UIntPtr bufferSize, IntPtr propertyData);
+            [PreserveSig] int GetPropertySize(uint property, out UIntPtr bufferSize);
+        }
+
+        [DllImport("dxcore.dll")]
+        static extern int DXCoreCreateAdapterFactory(ref Guid riid, out IDXCoreAdapterFactory ppvFactory);
+
+        public class DxCoreNpuAdapter
+        {
+            public string Name = "";
+            public string LuidKey = "";
+            public string DriverVersion = "";
+            public long DedicatedMemoryMB;
+            public long SharedSystemMB;
+        }
+
+        public static List<DxCoreNpuAdapter> EnumerateDxCoreNpus()
+        {
+            var list = new List<DxCoreNpuAdapter>();
+            try
+            {
+                Guid facGuid = typeof(IDXCoreAdapterFactory).GUID;
+                IDXCoreAdapterFactory fac;
+                if (DXCoreCreateAdapterFactory(ref facGuid, out fac) != 0 || fac == null) return list;
+                try
+                {
+                    Guid genericMl = new Guid("b71b0d41-1088-422f-a27c-0250b7d3a988");
+                    Guid d3d12Gfx = new Guid("0c9ece4d-2f6e-4f01-8c96-e89e331b47b1");
+                    Guid listGuid = typeof(IDXCoreAdapterList).GUID;
+                    Guid adGuid = typeof(IDXCoreAdapter).GUID;
+                    IDXCoreAdapterList adList;
+                    if (fac.CreateAdapterList(1, new[] { genericMl }, ref listGuid, out adList) != 0 || adList == null) return list;
+                    try
+                    {
+                        uint count = Math.Min(32u, adList.GetAdapterCount());
+                        for (uint i = 0; i < count; i++)
+                        {
+                            IDXCoreAdapter ad;
+                            if (adList.GetAdapter(i, ref adGuid, out ad) != 0 || ad == null) continue;
+                            try
+                            {
+                                bool isHw = false;
+                                IntPtr pHw = Marshal.AllocHGlobal(1);
+                                try
+                                {
+                                    if (ad.GetProperty(11, (UIntPtr)1, pHw) == 0)
+                                        isHw = Marshal.ReadByte(pHw) != 0;
+                                }
+                                finally { Marshal.FreeHGlobal(pHw); }
+
+                                bool hasGfx = ad.IsAttributeSupported(ref d3d12Gfx);
+                                if (!isHw || hasGfx) continue;
+
+                                string luidKey = "";
+                                IntPtr pLuid = Marshal.AllocHGlobal(8);
+                                try
+                                {
+                                    if (ad.GetProperty(0, (UIntPtr)8, pLuid) == 0)
+                                    {
+                                        ulong luid = (ulong)Marshal.ReadInt64(pLuid);
+                                        uint low = (uint)(luid & 0xffffffffUL);
+                                        uint high = (uint)(luid >> 32);
+                                        luidKey = string.Format("luid_0x{0:x8}_0x{1:x8}", high, low);
+                                    }
+                                }
+                                finally { Marshal.FreeHGlobal(pLuid); }
+
+                                string desc = "";
+                                UIntPtr descSz;
+                                if (ad.GetPropertySize(2, out descSz) == 0)
+                                {
+                                    uint sz = (uint)descSz;
+                                    if (sz > 0 && sz < 4096)
+                                    {
+                                        IntPtr pDesc = Marshal.AllocHGlobal((int)sz);
+                                        try
+                                        {
+                                            if (ad.GetProperty(2, descSz, pDesc) == 0)
+                                                desc = (Marshal.PtrToStringAnsi(pDesc) ?? "").Trim();
+                                        }
+                                        finally { Marshal.FreeHGlobal(pDesc); }
+                                    }
+                                }
+
+                                string drvVer = "";
+                                long dedMb = 0, shrMb = 0;
+                                IntPtr pQword = Marshal.AllocHGlobal(8);
+                                try
+                                {
+                                    if (ad.GetProperty(1, (UIntPtr)8, pQword) == 0)
+                                    {
+                                        ulong v = (ulong)Marshal.ReadInt64(pQword);
+                                        if (v != 0)
+                                            drvVer = string.Format("{0}.{1}.{2}.{3}", (v >> 48) & 0xFFFF, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF);
+                                    }
+                                    if (ad.GetProperty(7, (UIntPtr)8, pQword) == 0)
+                                        dedMb = (long)((ulong)Marshal.ReadInt64(pQword) / (1024UL * 1024UL));
+                                    if (ad.GetProperty(9, (UIntPtr)8, pQword) == 0)
+                                        shrMb = (long)((ulong)Marshal.ReadInt64(pQword) / (1024UL * 1024UL));
+                                }
+                                finally { Marshal.FreeHGlobal(pQword); }
+
+                                list.Add(new DxCoreNpuAdapter
+                                {
+                                    Name = string.IsNullOrEmpty(desc) ? "Neural Processing Unit (NPU)" : desc,
+                                    LuidKey = luidKey,
+                                    DriverVersion = drvVer,
+                                    DedicatedMemoryMB = dedMb,
+                                    SharedSystemMB = shrMb
+                                });
+                            }
+                            finally { Marshal.ReleaseComObject(ad); }
+                        }
+                    }
+                    finally { Marshal.ReleaseComObject(adList); }
+                }
+                finally { Marshal.ReleaseComObject(fac); }
+            }
+            catch { }
+            return list;
+        }
+
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hReservedNull, uint dwFlags);
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -885,6 +1030,34 @@ namespace SysPulseApp
         public double PowerLimitW;
     }
 
+    public class NpuDeviceInfo
+    {
+        public string Name = "";
+        public string LuidKey = "";
+        public string Manufacturer = "";
+        public string DriverVersion = "";
+        public string DriverDate = "";
+        public string DeviceId = "";
+        public string Status = "";
+        public long TotalSharedMB;
+    }
+
+    public class NpuLiveSnapshot
+    {
+        public string Name = "";
+        public string LuidKey = "";
+        public string Manufacturer = "";
+        public string DriverVersion = "";
+        public string DriverDate = "";
+        public string Status = "OK";
+        public long TotalSharedMB;
+        public long SharedUsedMB;
+        public long DedicatedUsedMB;
+        public int LoadPct;
+        public int ComputePct;
+        public int ActiveTasks;
+    }
+
     public class SystemSummary
     {
         public string Hostname = Environment.MachineName;
@@ -910,6 +1083,7 @@ namespace SysPulseApp
         public string GpuDriver = "";
         public string DisplayMode = "";
         public List<GpuDeviceInfo> Gpus = new List<GpuDeviceInfo>();
+        public List<NpuDeviceInfo> Npus = new List<NpuDeviceInfo>();
         public bool HasBattery = true;
         public string BatteryName = "System Battery";
         public double BatteryDesignWh;
@@ -944,6 +1118,10 @@ namespace SysPulseApp
         public double GpuMaxTempC;
         public double GpuTotalPowerW;
         public List<GpuLiveSnapshot> Gpus = new List<GpuLiveSnapshot>();
+
+        public int NpuLoadPct;
+        public long NpuSharedMB;
+        public List<NpuLiveSnapshot> Npus = new List<NpuLiveSnapshot>();
 
         public double MemTotalGB;
         public double MemUsedGB;
@@ -1212,6 +1390,72 @@ namespace SysPulseApp
                     s.GpuName = primary.Name;
                     s.GpuDriver = primary.Driver;
                     s.DisplayMode = withDisp != null ? withDisp.DisplayMode : primary.DisplayMode;
+                }
+            }
+            catch { }
+
+            try
+            {
+                var dxNpus = NativeWin32.EnumerateDxCoreNpus();
+                var pnpNpus = new List<Tuple<string, string, string, string>>();
+                using (var pq = new ManagementObjectSearcher("SELECT Name, Manufacturer, DeviceID, Status FROM Win32_PnPEntity WHERE PNPClass = 'ComputeAccelerator'"))
+                using (var pcol = pq.Get())
+                {
+                    foreach (ManagementObject o in pcol)
+                    {
+                        using (o)
+                        {
+                            pnpNpus.Add(Tuple.Create(SafeStr(o["Name"]).Trim(), SafeStr(o["Manufacturer"]).Trim(), SafeStr(o["DeviceID"]).Trim(), SafeStr(o["Status"]).Trim()));
+                        }
+                    }
+                }
+                var drvNpus = new List<Tuple<string, string, string, string>>();
+                using (var dq = new ManagementObjectSearcher("SELECT DeviceName, Manufacturer, DriverVersion, DriverDate FROM Win32_PnPSignedDriver WHERE DeviceClass = 'ComputeAccelerator'"))
+                using (var dcol = dq.Get())
+                {
+                    foreach (ManagementObject o in dcol)
+                    {
+                        using (o)
+                        {
+                            string rawDate = SafeStr(o["DriverDate"]);
+                            string fmtDate = "";
+                            try { if (!string.IsNullOrEmpty(rawDate)) fmtDate = ManagementDateTimeConverter.ToDateTime(rawDate).ToString("yyyy-MM-dd"); } catch { }
+                            drvNpus.Add(Tuple.Create(SafeStr(o["DeviceName"]).Trim(), SafeStr(o["Manufacturer"]).Trim(), SafeStr(o["DriverVersion"]).Trim(), fmtDate));
+                        }
+                    }
+                }
+
+                foreach (var dx in dxNpus)
+                {
+                    var pMatch = pnpNpus.FirstOrDefault(p => string.Equals(p.Item1, dx.Name, StringComparison.OrdinalIgnoreCase) || p.Item1.IndexOf(dx.Name, StringComparison.OrdinalIgnoreCase) >= 0 || dx.Name.IndexOf(p.Item1, StringComparison.OrdinalIgnoreCase) >= 0);
+                    var dMatch = drvNpus.FirstOrDefault(d => string.Equals(d.Item1, dx.Name, StringComparison.OrdinalIgnoreCase) || d.Item1.IndexOf(dx.Name, StringComparison.OrdinalIgnoreCase) >= 0 || dx.Name.IndexOf(d.Item1, StringComparison.OrdinalIgnoreCase) >= 0);
+                    s.Npus.Add(new NpuDeviceInfo
+                    {
+                        Name = dx.Name,
+                        LuidKey = dx.LuidKey,
+                        TotalSharedMB = dx.SharedSystemMB,
+                        Manufacturer = dMatch != null && !string.IsNullOrEmpty(dMatch.Item2) ? dMatch.Item2 : (pMatch != null ? pMatch.Item2 : ""),
+                        DriverVersion = dMatch != null && !string.IsNullOrEmpty(dMatch.Item3) ? dMatch.Item3 : dx.DriverVersion,
+                        DriverDate = dMatch != null ? dMatch.Item4 : "",
+                        DeviceId = pMatch != null ? pMatch.Item3 : "",
+                        Status = pMatch != null && !string.IsNullOrEmpty(pMatch.Item4) ? pMatch.Item4 : "OK"
+                    });
+                }
+
+                foreach (var p in pnpNpus)
+                {
+                    if (string.IsNullOrEmpty(p.Item1)) continue;
+                    if (s.Npus.Any(x => string.Equals(x.Name, p.Item1, StringComparison.OrdinalIgnoreCase) || x.Name.IndexOf(p.Item1, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                    var dMatch = drvNpus.FirstOrDefault(d => string.Equals(d.Item1, p.Item1, StringComparison.OrdinalIgnoreCase));
+                    s.Npus.Add(new NpuDeviceInfo
+                    {
+                        Name = p.Item1,
+                        Manufacturer = !string.IsNullOrEmpty(p.Item2) ? p.Item2 : (dMatch != null ? dMatch.Item2 : ""),
+                        DriverVersion = dMatch != null ? dMatch.Item3 : "",
+                        DriverDate = dMatch != null ? dMatch.Item4 : "",
+                        DeviceId = p.Item3,
+                        Status = string.IsNullOrEmpty(p.Item4) ? "OK" : p.Item4
+                    });
                 }
             }
             catch { }
@@ -1522,8 +1766,10 @@ namespace SysPulseApp
                         }
                     }
 
-                    // Multi-GPU Engines & Memory (per LUID)
+                    // Multi-GPU & NPU Engines & Memory (per LUID)
                     var gpuMap = new Dictionary<string, GpuLiveSnapshot>(StringComparer.OrdinalIgnoreCase);
+                    var npuMap = new Dictionary<string, NpuLiveSnapshot>(StringComparer.OrdinalIgnoreCase);
+                    var npuPids = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
                     if (Summary != null)
                     {
                         foreach (var g in Summary.Gpus)
@@ -1534,6 +1780,25 @@ namespace SysPulseApp
                                 {
                                     Name = g.Name, LuidKey = g.LuidKey, IsDedicated = g.IsDedicated, TotalVramMB = g.TotalVramMB
                                 };
+                            }
+                        }
+                        for (int ni = 0; ni < Summary.Npus.Count; ni++)
+                        {
+                            var np = Summary.Npus[ni];
+                            string nKey = !string.IsNullOrEmpty(np.LuidKey) ? np.LuidKey : ("wmi_npu_" + ni);
+                            if (!npuMap.ContainsKey(nKey))
+                            {
+                                npuMap[nKey] = new NpuLiveSnapshot
+                                {
+                                    Name = np.Name,
+                                    LuidKey = np.LuidKey,
+                                    Manufacturer = np.Manufacturer,
+                                    DriverVersion = np.DriverVersion,
+                                    DriverDate = np.DriverDate,
+                                    Status = np.Status,
+                                    TotalSharedMB = np.TotalSharedMB
+                                };
+                                npuPids[nKey] = new HashSet<int>();
                             }
                         }
                     }
@@ -1548,11 +1813,31 @@ namespace SysPulseApp
                             for (int i = 0; i < cntGpu; i++)
                             {
                                 var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
+                                string n = Marshal.PtrToStringUni(item.szName) ?? "";
+                                string luid = ExtractLuidKey(n);
+
+                                int pid = -1;
+                                int pIdx = n.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
+                                if (pIdx >= 0)
+                                {
+                                    int end = n.IndexOf('_', pIdx + 4);
+                                    if (end > pIdx + 4) int.TryParse(n.Substring(pIdx + 4, end - (pIdx + 4)), out pid);
+                                }
+
+                                NpuLiveSnapshot nSnap;
+                                if (!string.IsNullOrEmpty(luid) && npuMap.TryGetValue(luid, out nSnap))
+                                {
+                                    if (item.CStatus == 0 && item.doubleValue > 0.4)
+                                    {
+                                        if (pid > 0) npuPids[luid].Add(pid);
+                                        nSnap.ComputePct += (int)Math.Round(item.doubleValue);
+                                    }
+                                    continue;
+                                }
+
                                 if (item.CStatus != 0 || item.doubleValue <= 0.4) continue;
                                 int u = (int)Math.Round(item.doubleValue);
-                                string n = Marshal.PtrToStringUni(item.szName) ?? "";
 
-                                string luid = ExtractLuidKey(n);
                                 GpuLiveSnapshot gSnap = null;
                                 if (!string.IsNullOrEmpty(luid)) gpuMap.TryGetValue(luid, out gSnap);
 
@@ -1561,23 +1846,17 @@ namespace SysPulseApp
                                 else if (n.IndexOf("engtype_Video", StringComparison.OrdinalIgnoreCase) >= 0) { if (gSnap != null) gSnap.EngineVideoPct += u; else t.GpuVideoPct += u; }
                                 else if (n.IndexOf("engtype_Copy", StringComparison.OrdinalIgnoreCase) >= 0) { if (gSnap != null) gSnap.EngineCopyPct += u; else t.GpuCopyPct += u; }
 
-                                int pIdx = n.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
-                                if (pIdx >= 0)
+                                if (pid > 0)
                                 {
-                                    int end = n.IndexOf('_', pIdx + 4);
-                                    int pid;
-                                    if (end > pIdx + 4 && int.TryParse(n.Substring(pIdx + 4, end - (pIdx + 4)), out pid))
-                                    {
-                                        int prev;
-                                        gpuByPid.TryGetValue(pid, out prev);
-                                        gpuByPid[pid] = Math.Min(100, prev + u);
-                                    }
+                                    int prev;
+                                    gpuByPid.TryGetValue(pid, out prev);
+                                    gpuByPid[pid] = Math.Min(100, prev + u);
                                 }
                             }
                         }
                     }
 
-                    // GPU Shared Memory per LUID
+                    // GPU & NPU Shared Memory per LUID
                     uint szGm = 0, cntGm = 0;
                     NativeWin32.PdhGetFormattedCounterArray(_cGpuMem, 0x200, ref szGm, ref cntGm, IntPtr.Zero);
                     if (szGm > 0 && cntGm > 0)
@@ -1585,7 +1864,7 @@ namespace SysPulseApp
                         IntPtr buf = GetPdhBuffer((int)szGm);
                         if (buf != IntPtr.Zero && NativeWin32.PdhGetFormattedCounterArray(_cGpuMem, 0x200, ref szGm, ref cntGm, buf) == 0)
                         {
-                            double maxShared = 0;
+                            double maxGpuShared = 0;
                             for (int i = 0; i < cntGm; i++)
                             {
                                 var item = (NativeWin32.PDH_FMT_COUNTERVALUE_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSz), typeof(NativeWin32.PDH_FMT_COUNTERVALUE_ITEM));
@@ -1593,16 +1872,25 @@ namespace SysPulseApp
                                 string nm = Marshal.PtrToStringUni(item.szName) ?? "";
                                 long mb = (long)Math.Round(item.doubleValue / (1024.0 * 1024.0));
                                 string luid = ExtractLuidKey(nm);
+                                NpuLiveSnapshot nSnap;
+                                if (!string.IsNullOrEmpty(luid) && npuMap.TryGetValue(luid, out nSnap))
+                                {
+                                    nSnap.SharedUsedMB = Math.Max(nSnap.SharedUsedMB, mb);
+                                    continue;
+                                }
                                 GpuLiveSnapshot gSnap;
                                 if (!string.IsNullOrEmpty(luid) && gpuMap.TryGetValue(luid, out gSnap))
                                     gSnap.SharedUsedMB = Math.Max(gSnap.SharedUsedMB, mb);
-                                if (item.doubleValue > maxShared) maxShared = item.doubleValue;
+                                if (gpuMap.Count == 0 || gpuMap.ContainsKey(luid))
+                                {
+                                    if (item.doubleValue > maxGpuShared) maxGpuShared = item.doubleValue;
+                                }
                             }
-                            t.GpuSharedMB = (int)Math.Round(maxShared / (1024.0 * 1024.0));
+                            t.GpuSharedMB = (int)Math.Round(maxGpuShared / (1024.0 * 1024.0));
                         }
                     }
 
-                    // GPU Dedicated VRAM Used per LUID
+                    // GPU & NPU Dedicated VRAM Used per LUID
                     if (_cGpuDedMem != IntPtr.Zero)
                     {
                         uint szGd = 0, cntGd = 0;
@@ -1619,12 +1907,33 @@ namespace SysPulseApp
                                     string nm = Marshal.PtrToStringUni(item.szName) ?? "";
                                     long mb = (long)Math.Round(item.doubleValue / (1024.0 * 1024.0));
                                     string luid = ExtractLuidKey(nm);
+                                    NpuLiveSnapshot nSnap;
+                                    if (!string.IsNullOrEmpty(luid) && npuMap.TryGetValue(luid, out nSnap))
+                                    {
+                                        nSnap.DedicatedUsedMB = Math.Max(nSnap.DedicatedUsedMB, mb);
+                                        continue;
+                                    }
                                     GpuLiveSnapshot gSnap;
                                     if (!string.IsNullOrEmpty(luid) && gpuMap.TryGetValue(luid, out gSnap))
                                         gSnap.DedicatedUsedMB = Math.Max(gSnap.DedicatedUsedMB, mb);
                                 }
                             }
                         }
+                    }
+
+                    foreach (var kv in npuMap)
+                    {
+                        var np = kv.Value;
+                        np.ComputePct = Math.Min(100, np.ComputePct);
+                        np.LoadPct = np.ComputePct;
+                        HashSet<int> pidSet;
+                        if (npuPids.TryGetValue(kv.Key, out pidSet)) np.ActiveTasks = pidSet.Count;
+                        t.Npus.Add(np);
+                    }
+                    if (t.Npus.Count > 0)
+                    {
+                        t.NpuLoadPct = t.Npus.Max(x => x.LoadPct);
+                        t.NpuSharedMB = t.Npus[0].SharedUsedMB;
                     }
 
                     // Overlay NVML metrics (NVIDIA Core Temp, Clocks, Fan, Power W, Exact VRAM)
@@ -2063,6 +2372,7 @@ namespace SysPulseApp
         TextBlock _ovTempVal, _ovTempBadge, _ovTempSub; Border _ovTempBar;
         TextBlock _ovBatTitle, _ovBatVal, _ovBatBadge, _ovBatSub; Border _ovBatBar;
         WrapPanel _pinnedWrap, _thermalPills;
+        Border _ovNpuChipBorder; TextBlock _ovNpuChipText;
         Canvas _chartCompute, _chartPowerMem;
         TextBlock _ovDiskRead, _ovDiskWrite, _ovNetDown, _ovNetUp;
 
@@ -2071,7 +2381,7 @@ namespace SysPulseApp
         StackPanel _sensorsListHost;
         TextBlock _cpuTitle, _cpuSub, _cpuBadge;
         WrapPanel _coresWrap;
-        StackPanel _gpusStack;
+        StackPanel _gpusStack, _npusStack;
         StackPanel _procListHost;
         readonly Dictionary<string, Button> _procSortBtns = new Dictionary<string, Button>();
         bool _groupProcsByApp = true;
@@ -2466,7 +2776,7 @@ namespace SysPulseApp
             sideGrid.Children.Add(brandPanel);
 
             var navStack = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
-            foreach (var tabName in new[] { "Overview", "All Sensors", "CPU & GPU", "Processes", "Battery & Power", "Storage & SSD", "Network & Wi-Fi", "Alerts & Logs", "System Summary" })
+            foreach (var tabName in new[] { "Overview", "All Sensors", "CPU, GPU & NPU", "Processes", "Battery & Power", "Storage & SSD", "Network & Wi-Fi", "Alerts & Logs", "System Summary" })
             {
                 var btn = new Button
                 {
@@ -2594,7 +2904,7 @@ namespace SysPulseApp
             var contentHost = new Grid();
             _tabPanels["Overview"] = BuildOverviewTab();
             _tabPanels["All Sensors"] = BuildSensorsTab();
-            _tabPanels["CPU & GPU"] = BuildCpuTab();
+            _tabPanels["CPU, GPU & NPU"] = BuildCpuTab();
             _tabPanels["Processes"] = BuildProcessesTab();
             _tabPanels["Battery & Power"] = BuildPowerTab();
             _tabPanels["Storage & SSD"] = BuildStorageTab();
@@ -2677,11 +2987,29 @@ namespace SysPulseApp
             kpiGrid.Children.Add(MakeKpiCardWithTitle("BATTERY POWER", AccGreen, "#113823", out _ovBatTitle, out _ovBatVal, out _ovBatBadge, out _ovBatBar, out _ovBatSub));
             root.Children.Add(kpiGrid);
 
-            // Pinned Favorites strip
+            // Pinned Favorites strip + NPU pill
             var pinCard = MakeCard(12);
             pinCard.Margin = new Thickness(0, 0, 0, 12);
             var pinSt = new StackPanel();
-            pinSt.Children.Add(new TextBlock { Text = "Pinned Favorite Sensors (pin/unpin in All Sensors)", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = TextMuted, Margin = new Thickness(0, 0, 0, 8) });
+            var pinHdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            pinHdr.Children.Add(new TextBlock { Text = "Pinned Favorite Sensors (pin/unpin in All Sensors)", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = TextMuted, VerticalAlignment = VerticalAlignment.Center });
+            _ovNpuChipBorder = new Border
+            {
+                Background = BrushHex("#0B3442"),
+                BorderBrush = AccCyan,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(99),
+                Padding = new Thickness(10, 3, 10, 3),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Visibility = Visibility.Collapsed
+            };
+            _ovNpuChipText = new TextBlock { Text = "NPU --%", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = AccCyan, FontFamily = FontMono };
+            _ovNpuChipBorder.Child = _ovNpuChipText;
+            _ovNpuChipBorder.MouseLeftButtonUp += (s, e) => SelectTab("CPU, GPU & NPU");
+            pinHdr.Children.Add(_ovNpuChipBorder);
+            pinSt.Children.Add(pinHdr);
             _pinnedWrap = new WrapPanel();
             pinSt.Children.Add(_pinnedWrap);
             pinCard.Child = pinSt;
@@ -2810,6 +3138,9 @@ namespace SysPulseApp
 
             _gpusStack = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
             root.Children.Add(_gpusStack);
+
+            _npusStack = new StackPanel { Margin = new Thickness(0, 0, 0, 0) };
+            root.Children.Add(_npusStack);
             return root;
         }
 
@@ -3115,6 +3446,22 @@ namespace SysPulseApp
                 gfxBatRows.Add(Tuple.Create("GPU Driver", s.GpuDriver));
             }
             gfxBatRows.Add(Tuple.Create("Display", s.DisplayMode));
+            if (s.Npus.Count > 0)
+            {
+                for (int ni = 0; ni < s.Npus.Count; ni++)
+                {
+                    var np = s.Npus[ni];
+                    string drvMeta = !string.IsNullOrEmpty(np.DriverVersion)
+                        ? (np.DriverVersion + (!string.IsNullOrEmpty(np.DriverDate) ? (" (" + np.DriverDate + ")") : ""))
+                        : np.Status;
+                    gfxBatRows.Add(Tuple.Create("NPU " + ni + " (Neural)", np.Name));
+                    gfxBatRows.Add(Tuple.Create("NPU " + ni + " Driver", string.Format("{0} • {1}", string.IsNullOrEmpty(np.Manufacturer) ? "ComputeAccelerator" : np.Manufacturer, drvMeta)));
+                }
+            }
+            else
+            {
+                gfxBatRows.Add(Tuple.Create("NPU (Neural)", "Not detected on this system"));
+            }
             if (s.HasBattery)
             {
                 gfxBatRows.Add(Tuple.Create("Battery", s.BatteryName));
@@ -3125,7 +3472,7 @@ namespace SysPulseApp
             {
                 gfxBatRows.Add(Tuple.Create("Power Source", "Desktop AC (No System Battery)"));
             }
-            AddSummaryCard("Graphics & Power", gfxBatRows.ToArray());
+            AddSummaryCard("Graphics, NPU & Power", gfxBatRows.ToArray());
 
             var storageRows = new List<Tuple<string, string>>();
             foreach (var d in s.Drives) storageRows.Add(Tuple.Create("Drive", d));
@@ -3283,6 +3630,13 @@ namespace SysPulseApp
                 RecordSensor("gpu.video", gpuGroup, "GPU Video Engine", t.GpuVideoPct, "%", "#C084FC");
                 RecordSensor("gpu.mem", gpuGroup, "Shared GPU Memory", t.GpuSharedMB, "MB", "#C084FC");
             }
+            for (int ni = 0; ni < t.Npus.Count; ni++)
+            {
+                var np = t.Npus[ni];
+                string nGrp = "NPU #" + ni + " (" + np.Name.Replace("(R)", "").Replace("(TM)", "").Trim() + ")";
+                RecordSensor("npu" + ni + ".load", nGrp, "NPU AI Compute Load", np.LoadPct, "%", "#22D3EE");
+                RecordSensor("npu" + ni + ".mem", nGrp, "NPU Shared Memory", np.SharedUsedMB, "MB", "#22D3EE");
+            }
             RecordSensor("mem.used", "Memory", "Physical Memory Used", t.MemUsedGB, "GB", "#22D3EE");
             RecordSensor("mem.pct", "Memory", "Memory Load", t.MemUsedPct, "%", "#22D3EE");
             RecordSensor("mem.commit", "Memory", "Committed Memory", t.MemCommitGB, "GB", "#67E8F9");
@@ -3350,6 +3704,23 @@ namespace SysPulseApp
                 _ovGpuBadge.Text = "Shared " + t.GpuSharedMB + " MB";
             }
             SetBarPct(_ovGpuBar, t.GpuLoadPct);
+
+            if (_ovNpuChipBorder != null)
+            {
+                if (t.Npus.Count > 0)
+                {
+                    var n0 = t.Npus[0];
+                    string shortNpu = n0.Name.Replace("(R)", "").Replace("(TM)", "").Trim();
+                    int dashIdx = shortNpu.LastIndexOf(" - ");
+                    if (dashIdx >= 0 && dashIdx + 3 < shortNpu.Length) shortNpu = shortNpu.Substring(dashIdx + 3).Trim();
+                    _ovNpuChipText.Text = string.Format("NPU ({0}): {1}% • {2} MB", shortNpu, n0.LoadPct, n0.SharedUsedMB);
+                    _ovNpuChipBorder.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    _ovNpuChipBorder.Visibility = Visibility.Collapsed;
+                }
+            }
 
             _ovMemVal.Text = t.MemUsedPct.ToString("0.0") + "%";
             _ovMemSub.Text = string.Format("{0:0.##} / {1:0.##} GB ({2:0.##} GB free)", t.MemUsedGB, t.MemTotalGB, t.MemFreeGB);
@@ -3431,7 +3802,7 @@ namespace SysPulseApp
                 RedrawCharts();
             }
             else if (_activeTab == "All Sensors") RenderSensorList();
-            else if (_activeTab == "CPU & GPU") RenderCpuGpu(t);
+            else if (_activeTab == "CPU, GPU & NPU") RenderCpuGpu(t);
             else if (_activeTab == "Processes") RenderProcesses(t);
             else if (_activeTab == "Battery & Power") RenderPowerTab(t, isChg, isDis, prefix, batBrush);
             else if (_activeTab == "Storage & SSD") RenderStorageTab(t);
@@ -3547,6 +3918,72 @@ namespace SysPulseApp
                 gst.Children.Add(engGrid);
                 gpuCard.Child = gst;
                 _gpusStack.Children.Add(gpuCard);
+            }
+
+            _npusStack.Children.Clear();
+            if (t.Npus.Count > 0)
+            {
+                for (int ni = 0; ni < t.Npus.Count; ni++)
+                {
+                    var np = t.Npus[ni];
+                    var npuCard = MakeCard(16);
+                    npuCard.Margin = new Thickness(0, 0, 0, 14);
+                    var nst = new StackPanel();
+                    var nhdr = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+                    var nleft = new StackPanel();
+                    nleft.Children.Add(new TextBlock { Text = string.Format("NPU #{0}  •  {1}", ni, np.Name), FontSize = 15, FontWeight = FontWeights.SemiBold });
+                    string drvLine = string.Format("{0}  •  Driver: {1}{2}  •  Status: {3}",
+                        string.IsNullOrEmpty(np.Manufacturer) ? "Windows ComputeAccelerator" : np.Manufacturer,
+                        string.IsNullOrEmpty(np.DriverVersion) ? "N/A" : np.DriverVersion,
+                        string.IsNullOrEmpty(np.DriverDate) ? "" : (" (" + np.DriverDate + ")"),
+                        string.IsNullOrEmpty(np.Status) ? "OK" : np.Status);
+                    nleft.Children.Add(new TextBlock { Text = drvLine, FontSize = 12, Foreground = TextMuted });
+                    nhdr.Children.Add(nleft);
+
+                    TextBlock nBadgeTxt;
+                    var nb = MakeBadge(string.Format("NEURAL ENGINE  •  {0}%", np.LoadPct), AccCyan, "#0B3442", out nBadgeTxt);
+                    nb.HorizontalAlignment = HorizontalAlignment.Right;
+                    nb.VerticalAlignment = VerticalAlignment.Center;
+                    nhdr.Children.Add(nb);
+                    nst.Children.Add(nhdr);
+
+                    var nGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 10) };
+                    TextBlock tNLoad, tNMem, tNTasks, tNCap;
+                    nGrid.Children.Add(MakeIoBox("AI Compute Load", out tNLoad));
+                    nGrid.Children.Add(MakeIoBox("NPU Shared Memory", out tNMem));
+                    nGrid.Children.Add(MakeIoBox("Active NPU Tasks", out tNTasks));
+                    nGrid.Children.Add(MakeIoBox("Shared Memory Budget", out tNCap));
+                    tNLoad.Text = np.LoadPct + "%";
+                    tNLoad.Foreground = AccCyan;
+                    tNMem.Text = np.SharedUsedMB + " MB";
+                    tNTasks.Text = np.ActiveTasks.ToString();
+                    tNCap.Text = np.TotalSharedMB > 0 ? string.Format("{0:0.##} GB", np.TotalSharedMB / 1024.0) : "Dynamic (Unified)";
+                    nst.Children.Add(nGrid);
+
+                    var nBarBox = new Border { Background = BgInner, BorderBrush = BorderCard, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12) };
+                    var nBarStack = new StackPanel();
+                    var nBarTop = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+                    nBarTop.Children.Add(new TextBlock { Text = "MCDM Compute Utilization (DXCore + WDDM Performance Counter)", FontSize = 12, Foreground = TextMuted });
+                    nBarTop.Children.Add(new TextBlock { Text = np.LoadPct + "%", FontSize = 12, FontFamily = FontMono, HorizontalAlignment = HorizontalAlignment.Right });
+                    nBarStack.Children.Add(nBarTop);
+                    var nTrack = new Grid { Height = 7, Background = BgWindow };
+                    nTrack.Children.Add(new Border { Background = AccCyan, CornerRadius = new CornerRadius(3.5), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(3, np.LoadPct * 6.0) });
+                    nBarStack.Children.Add(nTrack);
+                    nBarBox.Child = nBarStack;
+                    nst.Children.Add(nBarBox);
+
+                    npuCard.Child = nst;
+                    _npusStack.Children.Add(npuCard);
+                }
+            }
+            else
+            {
+                var noNpuCard = MakeCard(14);
+                var nst = new StackPanel { Orientation = Orientation.Horizontal };
+                nst.Children.Add(new TextBlock { Text = "NPU (Neural Processing Unit):", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 8, 0) });
+                nst.Children.Add(new TextBlock { Text = "Not detected on this system (no Windows ComputeAccelerator / DXCore ML device present).", FontSize = 12.5, Foreground = TextMuted });
+                noNpuCard.Child = nst;
+                _npusStack.Children.Add(noNpuCard);
             }
         }
 
@@ -4055,6 +4492,9 @@ namespace SysPulseApp
                 var s = _collector.Summary;
                 var t = _latest;
                 var d = (t != null && t.DrivesSmart.Count > 0) ? t.DrivesSmart[0] : null;
+                string npuReport = (s != null && s.Npus.Count > 0)
+                    ? string.Format("{0} (Driver {1})", s.Npus[0].Name, string.IsNullOrEmpty(s.Npus[0].DriverVersion) ? "N/A" : s.Npus[0].DriverVersion)
+                    : "None detected";
                 string html = string.Format(@"<!DOCTYPE html><html><head><meta charset='utf-8'>
 <meta http-equiv='Content-Security-Policy' content=""default-src 'none'; style-src 'unsafe-inline';"">
 <title>SysPulse Health Report</title>
@@ -4067,7 +4507,8 @@ h1{{margin:0 0 6px}} h2{{margin:0 0 10px;font-size:16px;color:#38bdf8}}
 <div class='row'><span>Device</span><span>{2} {3} ({4})</span></div>
 <div class='row'><span>CPU</span><span>{5} ({6} Cores)</span></div>
 <div class='row'><span>Memory</span><span>{7} GB @ {8} MT/s</span></div>
-<div class='row'><span>GPU</span><span>{9}</span></div></div>
+<div class='row'><span>GPU</span><span>{9}</span></div>
+<div class='row'><span>NPU</span><span>{22}</span></div></div>
 <div class='card'><h2>Battery Health</h2>
 <div class='row'><span>Model</span><span>{10}</span></div>
 <div class='row'><span>Health / Cycles</span><span>{11}% • {12} cycles</span></div>
@@ -4085,7 +4526,8 @@ h1{{margin:0 0 6px}} h2{{margin:0 0 10px;font-size:16px;color:#38bdf8}}
                     s != null ? s.BatteryDesignWh : 0, s != null ? s.BatteryFullWh : 0,
                     H(d != null ? d.Model : "N/A"), d != null ? d.HealthPct : 0, d != null ? d.TempC : 0,
                     d != null ? d.DataWrittenGB : 0, d != null ? d.DataReadGB : 0,
-                    d != null ? d.PowerOnHours : 0, d != null ? d.PowerCycles : 0);
+                    d != null ? d.PowerOnHours : 0, d != null ? d.PowerCycles : 0,
+                    H(npuReport));
                 File.WriteAllText(fullPath, html, Encoding.UTF8);
                 ShowToast("Saved Health Report: " + fullPath);
             }
@@ -4110,9 +4552,12 @@ h1{{margin:0 0 6px}} h2{{margin:0 0 10px;font-size:16px;color:#38bdf8}}
                 string gpuInfo = snap.Gpus.Count > 0
                     ? string.Format("{0}({1}/{2}MB)", snap.Gpus.Count, snap.Gpus[0].DedicatedUsedMB, snap.Gpus[0].TotalVramMB)
                     : "0";
-                Console.WriteLine(string.Format("HEADLESS_OK|Model={0}|PowerMode={1}|GPUs={2}|Wifi={3}({4})|Ping={5}ms|Procs={6}|MaxTempC={7}|Bat={8}:{9}W:{10}%|SSD={11}",
+                string npuInfo = snap.Npus.Count > 0
+                    ? string.Format("{0}({1}%:{2}MB)", snap.Npus.Count, snap.Npus[0].LoadPct, snap.Npus[0].SharedUsedMB)
+                    : "none";
+                Console.WriteLine(string.Format("HEADLESS_OK|Model={0}|PowerMode={1}|GPUs={2}|NPU={12}|Wifi={3}({4})|Ping={5}ms|Procs={6}|MaxTempC={7}|Bat={8}:{9}W:{10}%|SSD={11}",
                     sum.Family, snap.PowerMode, gpuInfo, snap.Wifi.Ssid, snap.Wifi.Band, snap.PingMs.HasValue ? snap.PingMs.Value.ToString() : "none",
-                    snap.Processes.Count, snap.TempMaxC, snap.BatState, snap.BatWatts, snap.BatPct, ssdInfo));
+                    snap.Processes.Count, snap.TempMaxC, snap.BatState, snap.BatWatts, snap.BatPct, ssdInfo, npuInfo));
                 c.Dispose();
                 return 0;
             }
