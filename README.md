@@ -8,15 +8,19 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 
 ## Features
 
-- **Overview Dashboard:** Live KPI cards (CPU, GPU, Memory, Peak ACPI Thermal, Battery Power), dual multi-series live charts, pinned favorite sensors, active thermal zone pills, and Disk/Network I/O.
+- **Overview Dashboard:** Live KPI cards (CPU, GPU, Memory, Peak ACPI Thermal, Battery Power / dGPU Power), dual multi-series live charts, clickable NPU badge, pinned favorite sensors, active thermal zone pills, and Disk/Network I/O.
 - **All Sensors (HWiNFO View):** Searchable sensor table tracking **Current / Minimum / Maximum / Session Average** with inline sparklines, **Pin to Overview (`★`)**, click-any-sensor **live graph window**, **Reset Min/Max**, and **Export CSV**.
-- **CPU, GPU & NPU (Multi-GPU, dGPU & Copilot+ NPU):** Per-core live utilization and clock speed (`MHz`), **multi-GPU** detection via **DXGI** (true 64-bit VRAM size & per-LUID engine breakdown `3D`, `Compute`, `Video`, `Copy`, Dedicated VRAM vs Shared memory), safe **NVIDIA NVML (`nvml.dll`)** live sensors (Core Temp, Core/VRAM MHz, Fan %, Power Draw W), and live **Neural Processing Unit (NPU)** detection & AI compute monitoring via **DXCore (`dxcore.dll`)**, `ComputeAccelerator` driver info, and per-LUID MCDM utilization/memory counters (Qualcomm Hexagon, Intel AI Boost, AMD Ryzen AI).
-- **Desktop & Laptop Adaptive:** Automatically adapts Overview and Power views on desktop PCs with no system battery.
-- **Processes:** Live top resource consumers sortable by **CPU %**, **Private RAM**, and **GPU %**.
-- **Battery & Power:** Queries **`IOCTL_BATTERY_QUERY_STATUS`** directly (updates live without needing HWiNFO or third-party tools running) — displays net charging/discharging power (`W`), voltage (`V`), estimated current (`A`), remaining/full capacity (`Wh`), battery health & cycle count, ETA, and a live **Charging Curve (`%` vs. `W`)**.
-- **Storage & SSD (NVMe SMART):** Reads NVMe SMART Health Log (`0x02`) directly via `IOCTL_STORAGE_QUERY_PROPERTY` without admin rights — shows **SSD Health %**, **Drive Temperature (`°C`)**, **Total Data Written / Read (`GB` & `TB`)**, **Power-On Hours**, **Power Cycles**, **Available Spare %**, **Unsafe Shutdowns**, **Media Errors**, and mounted volume usage bars.
+- **CPU, GPU & NPU:** Per-core live utilization and clock speed (`MHz`) with **P-Core / E-Core** hybrid labeling, **multi-GPU** detection via **DXGI**, live **NPU** telemetry via **DXCore**, plus vendor GPU telemetry:
+  - **ARM64 Build:** Supports **NVIDIA NVML (`nvml.dll`)** for Windows 11 ARM64 systems (such as NVIDIA N1X / RTX Spark) alongside Snapdragon Adreno & Hexagon NPU; excludes desktop-only AMD/Intel dGPU bloat.
+  - **x64 Build:** Supports **NVIDIA NVML (`nvml.dll`)**, **AMD Radeon ADL2 (`atiadlxx.dll`)**, and **Intel Arc / Core IGCL (`ControlLib.dll`)** directly from `System32`.
+- **Memory & Display:** Live RAM architecture breakdown (Active In-Use, Commit / Limit, System Cache, Kernel Paged & Non-Paged Pools, Handles/Threads), physical DIMM/LPDDR slot details, and connected monitor EDID model, resolution, refresh rate, bit depth, and DPI scaling.
+- **Processes & Task Actions:** Search filter, Group-by-App or Individual PIDs, live **CPU %**, **Private RAM**, **GPU %**, **Disk MB/s**, and **TCP Connections** (zero-admin) or **exact Per-Process Net KB/s / Mbps** (optional one-click Admin elevation), plus **End Task**, **Open Location**, and **Process Details** (architecture & path).
+- **Battery & Power:** Queries **`IOCTL_BATTERY_QUERY_STATUS`** directly, includes a one-click **Windows Power Mode Switcher** (`Best Power Efficiency`, `Balanced`, `Best Performance`), **USB-C / AC Charging Session Logger** (`Peak W`, `Avg W`), **Sleep / Standby Drain & Last Wake** diagnostics, and live **Charging Curve (`%` vs. `W`)**.
+- **Storage & SSD (NVMe SMART):** Reads NVMe SMART Health Log (`0x02`) directly via `IOCTL_STORAGE_QUERY_PROPERTY` without admin rights — shows **SSD Health %**, **Drive Temperature (`°C`)**, **Total Data Written / Read**, **Power-On Hours**, **Power Cycles**, **Available Spare %**, **Unsafe Shutdowns**, **Media Errors**, and mounted volume usage bars.
 - **Network & Wi-Fi Diagnostics:** Displays SSID, band & channel, Wi-Fi standard, link speed (`Rx`/`Tx` Mbps), signal quality, local/gateway IP, gateway ping latency, and live throughput graph — including a Windows 11 fallback that still detects your connected Wi-Fi network name and link speed when **Location Services** is turned off.
-- **Alerts, Logging & Health Report:** Configurable temperature/charging alerts with tray notifications, continuous **CSV session recorder**, long-term Battery/SSD health log (`data/history.json`), and one-click **HTML Health Report** export.
+- **Startup Apps:** Inspects `HKCU`/`HKLM` `Run` keys and Windows Startup folders with Enabled/Disabled status and quick folder navigation.
+- **Quick Benchmark (15s Safe Stress):** Multi-core CPU math & memory copy bandwidth test with live thermal/clock monitoring and saved history comparison (`data/benchmarks.json`).
+- **Alerts, Logging & Degradation Trends:** Configurable temperature/charging alerts, continuous **CSV session recorder**, **Battery & SSD Degradation Trend Charts**, and one-click **HTML Health Report** export.
 - **Tray & Mini Mode:** Minimize to the Windows notification tray with live hover telemetry, or switch to a compact always-on-top **Mini Mode** bar.
 
 ---
@@ -41,7 +45,7 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 SysPulse compiles using the `.NET Framework 4.x` C# compiler (`csc.exe`) included with Windows 10 and Windows 11 — no Visual Studio or NuGet packages required.
 
 ```bat
-git clone https://github.com/Play2207/SysPulse.git
+git clone https://github.com/<your-username>/SysPulse.git
 cd SysPulse
 src\build.bat
 ```

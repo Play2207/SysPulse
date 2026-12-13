@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.3.0 — 2026-12-13
+
+### Added in Both Variants (ARM64 & x64)
+- **Memory & Display Tab:**
+  - Live kernel/user memory breakdown (`Active In-Use`, `Commit / Limit`, `System Cache`, `Kernel Paged Pool`, `Kernel Non-Paged Pool`, `Handles / Threads`) + physical RAM module slot/channel info (`Win32_PhysicalMemory`).
+  - Monitor & panel info (`EnumDisplaySettingsEx`, `WmiMonitorID` friendly model, refresh rate `Hz`, color bit depth, DPI scaling `%`) with on-demand display refresh.
+- **Processes Tab Enhancements:**
+  - Live per-process **Disk MB/s** (`GetProcessIoCounters`, zero-admin) and **TCP Connections** (`GetExtendedTcpTable`), plus optional one-click **Admin Net Monitor** elevation (`GetPerTcpConnectionEStats`) for exact per-process **Net KB/s / Mbps**.
+  - Search filter box, **Disk** & **Net** sort modes, and interactive process bar (**End Task** with confirmation, **Open Location**, **Details** with binary architecture via `IsWow64Process2`).
+- **Battery & Power Enhancements:**
+  - One-click **Windows Power Mode Switcher** (`Best Power Efficiency`, `Balanced`, `Best Performance`).
+  - Automatic **USB-C / AC Charging Session Logger** (`data/charge_sessions.json`) tracking peak/average wattage per session.
+  - **Sleep / Standby Drain Tracker** & on-demand **Last Wake** diagnostics (`powercfg /lastwake`, `data/sleep_log.json`).
+- **New Startup Apps Tab:** Inspects `HKCU`/`HKLM` Run keys, `StartupApproved` enable state, and Windows Startup folders.
+- **New Benchmark Tab:** Safe 15-second multi-core CPU math & sequential RAM copy bandwidth benchmark with thermal/clock monitoring and saved comparison history (`data/benchmarks.json`).
+- **CPU Core Classification & Health Trends:** P-Core / E-Core hybrid labeling (`GetLogicalProcessorInformationEx`) and long-term **Battery & SSD Degradation Trend Charts** inside **Alerts & Logs**.
+
+### Added Strictly in x64 Variant (`SysPulse-x64.exe`)
+- **AMD Radeon ADL2 (`atiadlxx.dll`) GPU Telemetry:** Edge/Hotspot temperature, GFX/Memory clocks, Fan %, and ASIC Power Draw (excluded from ARM64 binary via `SYSPULSE_X64`).
+- **Intel Arc / Core Graphics IGCL (`ControlLib.dll`) GPU Telemetry:** Core temperature and real-time GPU power via microjoule delta (excluded from ARM64 binary via `SYSPULSE_X64`).
+
+### ARM64 Variant (`SysPulse-arm64.exe`) Notes
+- Retains **NVIDIA NVML (`nvml.dll`)** alongside **DXCore Hexagon / Neural NPU** and **P/E-Core topology** for Windows 11 on ARM systems (Qualcomm Snapdragon X as well as NVIDIA N1X / RTX Spark ARM64 laptops), while omitting x64-only AMD Radeon & Intel Arc driver bridges.
+
 ## v1.2.0 — 2026-12-13
 
 ### Added
