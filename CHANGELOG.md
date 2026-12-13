@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.0 — 2026-12-13
+
+### Added
+- **NPU (Neural Processing Unit) Detection & Live Telemetry:**
+  - Discovers Windows 11 hardware **NPUs** (Qualcomm Hexagon, Intel AI Boost, AMD Ryzen AI) via **DXCore (`dxcore.dll`, `D3D12_GENERIC_ML` compute-only adapter attribute)** paired with `Win32_PnPEntity` / `Win32_PnPSignedDriver` (`ComputeAccelerator`) metadata (manufacturer, driver version, driver date, device status).
+  - Tracks live **NPU AI Compute Utilization (%)**, **NPU Shared Memory Usage (MB)**, and active NPU workload count per adapter LUID using WDDM/MCDM performance counters without polling WMI.
+  - Displays dedicated NPU telemetry cards in **CPU, GPU & NPU**, a live NPU badge in **Overview**, tracked `npu*.load` / `npu*.mem` sensors in **All Sensors**, **System Summary** specs, HTML **Health Report**, and `--headless-test` output.
+
 ## v1.1.0 — 2026-12-12
 
 ### Added
