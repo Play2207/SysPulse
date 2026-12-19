@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.4.0 — 2026-12-19
+
+### Added / Changed in Both Variants (ARM64 & x64)
+- **Half-Window Optimization & Collapsible Sidebar:** Lowered minimum window size (`540 × 520`), added a **collapsible icon-only sidebar (`☰` / `▸`, `220 px` ⇄ `58 px`)** with stacked compact logo, tooltips, and auto-collapse below `920 px` width; converted headers/toolbars to non-overlapping responsive columns (`Overview`, `All Sensors`, `CPU`, `GPU`, `NPU`, `Storage & SSD`, `Battery & Power`, `Benchmark`), added horizontal scrolling where needed (**All Sensors**, **Processes**, **Charging Sessions**, **Power Modes**, **Speed Test History**), and enabled **Precision Touchpad 2-finger left/right swipe (`WM_MOUSEHWHEEL`)** on horizontal `ScrollViewer`s.
+- **Processes Ascending / Descending Sort Toggle:** Clicking the active sort button (`CPU`, `RAM`, `GPU`, `Disk`, `Net`) toggles **`▼` (Descending) ⇄ `▲` (Ascending)** in both button labels and table headers.
+- **Process Architecture Label Fix (`GetProcessPathAndArch`):** Inaccessible/elevated processes now report **`Protected / Admin Req`** (with `System Kernel` for PID ≤ 4 and PE-header fallback if `IsWow64Process2` fails) instead of silently defaulting to `"x64"`.
+- **Internet Speed Test (Network & Wi-Fi Tab):** Built-in Cloudflare HTTPS speed test (`speed.cloudflare.com`) with **Ping, Jitter, Download Mbps, Upload Mbps**, selectable **Quick (`10 MB / 2 MB`)** and **Standard (`25 MB / 5 MB`)** profiles, cancel support, and the **last 3 runs** history.
+- **RAM Type Detection:** Decodes `SMBIOSMemoryType` (plus speed/form-factor fallback) to display **`DDR3` / `DDR4` / `DDR5` / `LPDDR4X` / `LPDDR5` / `LPDDR5X`** across **Memory & Display** slot cards, **Overview**, top hardware bar, and **System Summary**.
+- **Battery 90% Charge ETA (Battery & Power Tab):** Shows **`90% in ~...`** while charging below `90%` and **`90%+ • Full in ~...`** once at or above `90%`.
+
+### Added in ARM64 Only (`SysPulse-arm64.exe` — `~289 KB`)
+- **Qualcomm Oryon Core Labeling:** Detects Snapdragon/Oryon CPUs and labels all cores uniformly as **`P-Core`** instead of showing ACPI cluster scheduling tiers as `"E-Core"`.
+- **Studio On-Screen Display (OSD) Section & Floating HUD (`OsdOverlayWindow`):**
+  - Added a dedicated **OSD** tab in the left sidebar (above **System Summary**) with a live HUD preview stage; the floating overlay always starts turned off when the app restarts while preserving your layout and metric preferences.
+  - Translucent always-on-top floating overlay (`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) with global hotkeys **`Ctrl+Shift+O`** (toggle OSD) and **`Ctrl+Shift+L`** (toggle click-through lock `WS_EX_TRANSPARENT`).
+  - Supports **Horizontal Bar** and **Vertical HUD** layouts, screen corner snap presets (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`), drag-anywhere custom position saving, opacity slider (`25%–100%`), font-size slider (`10–22 px`), 5 accent themes, compact mode, border toggle, and per-metric checkboxes (`CPU`, `App FPS`, `GPU`, `NPU`, `Temp`, `RAM`, `Power`, `SSD`, `Network`, `Clock`) using crisp readable decimal formatting (`0.00 W`).
+  - **Real-Time App FPS Counter (`FpsEtwMonitor` + `ResolveFpsTarget`):** Measures **DXGI**, **D3D9**, **DxgKrnl**, and **DirectComposition** frame updates & frame time (`ms`) without DLL injection using verified 64-bit ETW buffer offsets, event-timestamp pacing, multi-process GPU child PID aggregation, and UWP `ApplicationFrameHost` unwrapping — defaults to **Auto (Fullscreen)**, plus **Auto (Foreground App)** or any chosen running app (with one-click Admin elevation).
+  - Added **Toggle Studio OSD (`Ctrl+Shift+O`)** directly to the Windows tray icon menu.
+
+### x64 Variant (`SysPulse-x64.exe` — `~260 KB`)
+- **OSD & ETW FPS Excluded:** Stripped `OsdOverlayWindow`, OSD tab, global hotkeys, tray OSD toggle, and `FpsEtwMonitor` from `SysPulse-x64.exe` via `#if SYSPULSE_ARM64` (leaner `~260 KB` build).
+- Retains **NVIDIA NVML (`nvml.dll`)**, **AMD Radeon ADL2 (`atiadlxx.dll`)**, and **Intel Arc IGCL (`ControlLib.dll`)** vendor GPU telemetry.
+
 ## v1.3.0 — 2026-12-13
 
 ### Added in Both Variants (ARM64 & x64)
@@ -13,7 +36,8 @@
   - One-click **Windows Power Mode Switcher** (`Best Power Efficiency`, `Balanced`, `Best Performance`).
   - Automatic **USB-C / AC Charging Session Logger** (`data/charge_sessions.json`) tracking peak/average wattage per session.
   - **Sleep / Standby Drain Tracker** & on-demand **Last Wake** diagnostics (`powercfg /lastwake`, `data/sleep_log.json`).
-- **New Startup Apps Tab:** Inspects `HKCU`/`HKLM` Run keys, `StartupApproved` enable state, and Windows Startup folders.
+- **New Startup Apps Tab:** Scans `HKCU`/`HKLM` Run keys, Startup folders (resolving `.lnk` targets and filtering uninstalled apps), and Microsoft Store / MSIX StartupTasks (`FindPackagesByPackageFamily`), with one-click **Enable / Disable** startup toggles.
+- **Network & USB Tethering Optimization:** Detects USB RNDIS mobile tethering and wired Ethernet adapters (ignoring virtual Hyper-V switches), displays negotiated link speed (`Mbps`) & full two-line IP/Gateway details, and falls back to internet ICMP ping (`1.1.1.1`) when mobile tethering gateways block local ICMP.
 - **New Benchmark Tab:** Safe 15-second multi-core CPU math & sequential RAM copy bandwidth benchmark with thermal/clock monitoring and saved comparison history (`data/benchmarks.json`).
 - **CPU Core Classification & Health Trends:** P-Core / E-Core hybrid labeling (`GetLogicalProcessorInformationEx`) and long-term **Battery & SSD Degradation Trend Charts** inside **Alerts & Logs**.
 

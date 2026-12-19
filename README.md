@@ -2,7 +2,7 @@
 
 **A modern, lightweight, native Windows hardware and live sensor monitor — inspired by HWiNFO.**
 
-Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** (Snapdragon / Copilot+ PCs) and **x64** (Intel / AMD) builds. Requires **no installer**, **no external dependencies**, and **no administrator privileges** for core sensors.
+Built as a single standalone `.exe` (~289 KB ARM64 / ~260 KB x64) in C# / WPF with native **ARM64** (Snapdragon / NVIDIA N1X / Copilot+ PCs) and **x64** (Intel / AMD) builds. Requires **no installer**, **no external dependencies**, and **no administrator privileges** for core sensors.
 
 ---
 
@@ -10,6 +10,7 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 
 - **Overview Dashboard:** Live KPI cards (CPU, GPU, Memory, Peak ACPI Thermal, Battery Power / dGPU Power), dual multi-series live charts, clickable NPU badge, pinned favorite sensors, active thermal zone pills, and Disk/Network I/O.
 - **All Sensors (HWiNFO View):** Searchable sensor table tracking **Current / Minimum / Maximum / Session Average** with inline sparklines, **Pin to Overview (`★`)**, click-any-sensor **live graph window**, **Reset Min/Max**, and **Export CSV**.
+- **Studio On-Screen Display (OSD):** Dedicated left-sidebar **OSD** studio with a floating always-on-top translucent HUD overlay (`Ctrl+Shift+O` show/hide, `Ctrl+Shift+L` click-through lock), Horizontal Bar or Vertical HUD layouts, corner snap presets + drag-anywhere positioning, opacity & font-size sliders, accent color themes, and per-sensor toggles (CPU, **App FPS** for Auto-Fullscreen or any chosen app via ETW `Present` counters when elevated, GPU, NPU, Temp, RAM, Power, SSD, Network, Clock).
 - **CPU, GPU & NPU:** Per-core live utilization and clock speed (`MHz`) with **P-Core / E-Core** hybrid labeling, **multi-GPU** detection via **DXGI**, live **NPU** telemetry via **DXCore**, plus vendor GPU telemetry:
   - **ARM64 Build:** Supports **NVIDIA NVML (`nvml.dll`)** for Windows 11 ARM64 systems (such as NVIDIA N1X / RTX Spark) alongside Snapdragon Adreno & Hexagon NPU; excludes desktop-only AMD/Intel dGPU bloat.
   - **x64 Build:** Supports **NVIDIA NVML (`nvml.dll`)**, **AMD Radeon ADL2 (`atiadlxx.dll`)**, and **Intel Arc / Core IGCL (`ControlLib.dll`)** directly from `System32`.
@@ -45,7 +46,7 @@ Built as a single standalone `.exe` (~114 KB) in C# / WPF with native **ARM64** 
 SysPulse compiles using the `.NET Framework 4.x` C# compiler (`csc.exe`) included with Windows 10 and Windows 11 — no Visual Studio or NuGet packages required.
 
 ```bat
-git clone https://github.com/Play2207/SysPulse.git
+git clone https://github.com/<your-username>/SysPulse.git
 cd SysPulse
 src\build.bat
 ```
