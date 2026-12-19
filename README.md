@@ -46,7 +46,7 @@ Built as a single standalone `.exe` (~289 KB ARM64 / ~260 KB x64) in C# / WPF wi
 SysPulse compiles using the `.NET Framework 4.x` C# compiler (`csc.exe`) included with Windows 10 and Windows 11 — no Visual Studio or NuGet packages required.
 
 ```bat
-git clone https://github.com/<your-username>/SysPulse.git
+git clone https://github.com/Play2207/SysPulse.git
 cd SysPulse
 src\build.bat
 ```
